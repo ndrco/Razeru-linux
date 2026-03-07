@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+from collections import deque
 import logging
 import time
-from typing import Optional
+from pathlib import Path
+import threading
+from typing import Deque, Dict, List, Optional, Tuple
 
-from .config import AppConfig
+from .config import AppConfig, SceneConfig, load_config
+from .effects import (
+    KeypressPoint,
+    apply_fixed_keys,
+    apply_keypress_overlay,
+    render_scene_frame,
+)
+from .input_backend import EvdevInputBackend, InputBackendError
 from .layout_backend import LayoutBackend
 from .razer import RazerController
 
@@ -12,24 +22,291 @@ LOG = logging.getLogger(__name__)
 
 
 class App:
-    def __init__(self, config: AppConfig):
+    def __init__(self, config: AppConfig, config_path: Optional[Path] = None):
         self.config = config
+        self.config_path = config_path
         self.backend = LayoutBackend(config.backend)
         self.razer = RazerController(config.device_name_regex)
+        self._mouse_razer: Optional[RazerController] = None
         self._last_layout: Optional[str] = None
+        self._layout_since_monotonic: float = time.monotonic()
 
-    def get_color_for_layout(self, layout: str):
+        self._keypress_points: Deque[KeypressPoint] = deque()
+        self._keypress_lock = threading.Lock()
+        self._input_backend: Optional[EvdevInputBackend] = None
+
+        self._matrix_force_render = True
+        self._had_keypress_points = False
+        self._last_config_mtime_ns = self._read_config_mtime_ns()
+        self._mouse_sync_no_device_warned = False
+        self._refresh_mouse_controller()
+
+    def _read_config_mtime_ns(self) -> Optional[int]:
+        if not self.config_path:
+            return None
+        try:
+            return self.config_path.stat().st_mtime_ns
+        except Exception:
+            return None
+
+    @staticmethod
+    def _build_mouse_controller(cfg: AppConfig) -> tuple[Optional[RazerController], bool]:
+        if not cfg.engine.sync_mouse:
+            return None, False
+        try:
+            # Mouse sync should not depend on keyboard regex filter.
+            return RazerController(None), False
+        except Exception as exc:
+            LOG.warning("mouse sync disabled: %s", exc)
+            return None, False
+
+    def _refresh_mouse_controller(self) -> None:
+        self._mouse_razer, self._mouse_sync_no_device_warned = self._build_mouse_controller(
+            self.config
+        )
+
+    def _apply_mouse_sync(self, color: Tuple[int, int, int]) -> int:
+        if self._mouse_razer is None:
+            return 0
+        try:
+            applied = self._mouse_razer.apply_mouse_static(color, include_unfiltered=True)
+            if applied <= 0 and not self._mouse_sync_no_device_warned:
+                LOG.warning(
+                    "mouse sync enabled, but no compatible mouse lighting zones were found"
+                )
+                self._mouse_sync_no_device_warned = True
+            return applied
+        except Exception:
+            LOG.exception("failed to sync mouse lighting")
+            return 0
+
+    @staticmethod
+    def _scene_is_dynamic(scene: SceneConfig) -> bool:
+        return scene.effect in {"gradient_shift", "breath", "wave_sweep"}
+
+    def _effective_scene(self, scene: SceneConfig) -> SceneConfig:
+        if not self.config.engine.disable_effects:
+            return scene
+        return SceneConfig(
+            effect="static",
+            primary=scene.primary,
+            secondary=None,
+            speed=0.0,
+            direction="left_to_right",
+        )
+
+    def _keypress_callback(self, row: int, col: int) -> None:
+        with self._keypress_lock:
+            self._keypress_points.append(
+                KeypressPoint(timestamp=time.monotonic(), row=row, col=col)
+            )
+
+    def _prune_keypress_points(self, now_s: float) -> None:
+        duration_s = max(0.001, self.config.keypress.duration_ms / 1000.0)
+        with self._keypress_lock:
+            while self._keypress_points:
+                oldest = self._keypress_points[0]
+                if now_s - oldest.timestamp <= duration_s:
+                    break
+                self._keypress_points.popleft()
+
+    def _snapshot_keypress_points(self) -> List[KeypressPoint]:
+        with self._keypress_lock:
+            return list(self._keypress_points)
+
+    def _stop_input_backend(self) -> None:
+        if self._input_backend is not None:
+            self._input_backend.stop()
+            self._input_backend = None
+
+    def _start_input_backend_if_needed(self) -> None:
+        self._stop_input_backend()
+        if (
+            not self.config.input.enabled
+            or not self.config.keypress.enabled
+            or self.config.engine.disable_effects
+        ):
+            return
+
+        backend_name = self.config.input.backend.strip().lower()
+        if backend_name != "evdev":
+            LOG.warning("Input backend '%s' is not supported, keypress disabled", backend_name)
+            return
+
+        backend = EvdevInputBackend(
+            device_filters=self.config.input.devices,
+            grab=self.config.input.grab,
+        )
+        try:
+            count = backend.start(self._keypress_callback)
+            self._input_backend = backend
+            LOG.info("keypress input backend started: evdev devices=%s", count)
+        except InputBackendError as exc:
+            LOG.warning("keypress backend unavailable: %s", exc)
+        except Exception:
+            LOG.exception("failed to start keypress backend")
+
+    def _get_scene_for_layout(self, layout: str) -> SceneConfig:
         return self.config.layouts.get(layout, self.config.layouts["default"])
+
+    def _build_frame(
+        self, scene: SceneConfig, rows: int, cols: int, now_s: float
+    ) -> List[List[Tuple[int, int, int]]]:
+        effective_scene = self._effective_scene(scene)
+        frame = render_scene_frame(
+            rows,
+            cols,
+            effect=effective_scene.effect,
+            primary=effective_scene.primary,
+            secondary=effective_scene.secondary,
+            speed=effective_scene.speed,
+            direction=effective_scene.direction,
+            now_s=now_s - self._layout_since_monotonic,
+        )
+        if not self.config.engine.disable_effects:
+            apply_fixed_keys(frame, self.config.fixed_keys)
+
+        if self.config.keypress.enabled and not self.config.engine.disable_effects:
+            points = self._snapshot_keypress_points()
+            if points:
+                apply_keypress_overlay(
+                    frame,
+                    points,
+                    effect=self.config.keypress.effect,
+                    color=self.config.keypress.color,
+                    blend_mode=self.config.keypress.blend_mode,
+                    duration_ms=self.config.keypress.duration_ms,
+                    radius=self.config.keypress.radius,
+                    now_s=now_s,
+                )
+        return frame
+
+    def _apply_non_matrix_scene(self, scene: SceneConfig) -> int:
+        try:
+            return self.razer.apply_non_matrix_scene(
+                effect=scene.effect,
+                primary=scene.primary,
+                direction=scene.direction,
+            )
+        except Exception:
+            LOG.exception("failed to apply non-matrix scene")
+            return 0
+
+    def _activate_layout(self, layout: str, now_s: float) -> None:
+        self._last_layout = layout
+        self._layout_since_monotonic = now_s
+        scene = self._effective_scene(self._get_scene_for_layout(layout))
+        non_matrix = self._apply_non_matrix_scene(scene)
+        mouse_synced = self._apply_mouse_sync(scene.primary)
+        self._matrix_force_render = True
+        LOG.info(
+            "layout=%s scene=%s primary=%s non_matrix_devices=%s mouse_synced=%s",
+            layout,
+            scene.effect,
+            scene.primary,
+            non_matrix,
+            mouse_synced,
+        )
+
+    def _render_matrix_tick(self, now_s: float) -> int:
+        if not self.razer.has_matrix_devices or not self._last_layout:
+            return 0
+
+        scene = self._effective_scene(self._get_scene_for_layout(self._last_layout))
+        points = (
+            self._snapshot_keypress_points()
+            if self.config.keypress.enabled and not self.config.engine.disable_effects
+            else []
+        )
+        has_points = bool(points)
+        scene_dynamic = self._scene_is_dynamic(scene)
+
+        should_render = scene_dynamic or has_points or self._matrix_force_render or self._had_keypress_points
+        if not should_render:
+            return 0
+
+        frame_cache: Dict[Tuple[int, int], List[List[Tuple[int, int, int]]]] = {}
+
+        def frame_provider(rows: int, cols: int):
+            key = (rows, cols)
+            frame = frame_cache.get(key)
+            if frame is None:
+                frame = self._build_frame(scene, rows, cols, now_s)
+                frame_cache[key] = frame
+            return frame
+
+        applied = self.razer.apply_matrix_frames(frame_provider)
+
+        self._had_keypress_points = has_points
+        if not scene_dynamic and not has_points:
+            self._matrix_force_render = False
+        return applied
+
+    def _maybe_reload_config(self, now_s: float) -> None:
+        if not self.config_path or not self.config.engine.reload_on_change:
+            return
+
+        mtime_ns = self._read_config_mtime_ns()
+        if mtime_ns is None or mtime_ns == self._last_config_mtime_ns:
+            return
+
+        new_cfg = load_config(self.config_path)
+        old_cfg = self.config
+
+        new_backend = self.backend
+        if old_cfg.backend != new_cfg.backend:
+            new_backend = LayoutBackend(new_cfg.backend)
+
+        new_razer = self.razer
+        if old_cfg.device_name_regex != new_cfg.device_name_regex:
+            new_razer = RazerController(new_cfg.device_name_regex)
+
+        refresh_mouse = (
+            old_cfg.engine.sync_mouse != new_cfg.engine.sync_mouse
+            or old_cfg.device_name_regex != new_cfg.device_name_regex
+        )
+        new_mouse_razer = self._mouse_razer
+        new_mouse_warned = self._mouse_sync_no_device_warned
+        if refresh_mouse:
+            new_mouse_razer, new_mouse_warned = self._build_mouse_controller(new_cfg)
+
+        # Commit atomically only after all critical components are ready.
+        self.config = new_cfg
+        self.backend = new_backend
+        self.razer = new_razer
+        if refresh_mouse:
+            self._mouse_razer = new_mouse_razer
+            self._mouse_sync_no_device_warned = new_mouse_warned
+        self._last_config_mtime_ns = mtime_ns
+
+        self._start_input_backend_if_needed()
+        self._matrix_force_render = True
+        self._prune_keypress_points(now_s)
+
+        if self._last_layout:
+            scene = self._effective_scene(self._get_scene_for_layout(self._last_layout))
+            self._apply_non_matrix_scene(scene)
+            self._apply_mouse_sync(scene.primary)
+
+        LOG.info("configuration reloaded: %s", self.config_path)
 
     def apply_layout_once(self) -> str:
         layout = self.backend.current_layout()
         if not layout:
             raise RuntimeError("Current layout could not be determined")
 
-        color = self.get_color_for_layout(layout)
-        applied = self.razer.set_static(*color)
-        LOG.info("layout=%s color=%s devices=%s", layout, color, applied)
-        self._last_layout = layout
+        now_s = time.monotonic()
+        self._activate_layout(layout, now_s)
+        scene = self._effective_scene(self._get_scene_for_layout(layout))
+        matrix = self.razer.apply_matrix_frames(
+            lambda rows, cols: self._build_frame(scene, rows, cols, now_s)
+        )
+        LOG.info(
+            "layout=%s scene=%s matrix_devices=%s",
+            layout,
+            scene.effect,
+            matrix,
+        )
         return layout
 
     def print_layout(self) -> str:
@@ -39,14 +316,39 @@ class App:
         return layout
 
     def loop_forever(self) -> None:
-        while True:
-            try:
-                layout = self.backend.current_layout()
-                if layout and layout != self._last_layout:
-                    color = self.get_color_for_layout(layout)
-                    applied = self.razer.set_static(*color)
-                    LOG.info("layout=%s color=%s devices=%s", layout, color, applied)
-                    self._last_layout = layout
-            except Exception:
-                LOG.exception("iteration failed")
-            time.sleep(self.config.poll_interval)
+        self._start_input_backend_if_needed()
+        next_layout_check = 0.0
+        next_render = 0.0
+        next_reload_check = 0.0
+
+        try:
+            while True:
+                now_s = time.monotonic()
+                try:
+                    if now_s >= next_layout_check:
+                        layout = self.backend.current_layout()
+                        if layout and layout != self._last_layout:
+                            self._activate_layout(layout, now_s)
+                        next_layout_check = now_s + max(0.05, self.config.poll_interval)
+
+                    self._prune_keypress_points(now_s)
+
+                    if now_s >= next_render:
+                        self._render_matrix_tick(now_s)
+                        tick_s = max(0.010, self.config.engine.tick_ms / 1000.0)
+                        next_render = now_s + tick_s
+
+                    if now_s >= next_reload_check:
+                        self._maybe_reload_config(now_s)
+                        next_reload_check = now_s + 1.0
+                except Exception:
+                    LOG.exception("iteration failed")
+                    next_layout_check = now_s + 0.25
+                    next_render = now_s + 0.10
+                    next_reload_check = now_s + 1.0
+
+                sleep_until = min(next_layout_check, next_render, next_reload_check)
+                sleep_for = max(0.005, sleep_until - time.monotonic())
+                time.sleep(sleep_for)
+        finally:
+            self._stop_input_backend()

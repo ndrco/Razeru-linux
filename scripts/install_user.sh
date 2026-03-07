@@ -6,17 +6,44 @@ VENV_DIR="${HOME}/.venvs/razeru-linux"
 CONFIG_DIR="${HOME}/.config/razeru-linux"
 BIN_DIR="${HOME}/.local/bin"
 SERVICE_DIR="${HOME}/.config/systemd/user"
+ICON_DIR="${HOME}/.local/share/icons/hicolor/64x64/apps"
+DESKTOP_DIR="${HOME}/.local/share/applications"
+APP_ID="com.razeru.linux.gui"
 
 sudo apt update
-sudo apt install -y python3-openrazer python3-venv python3-pip python3-gi
+sudo apt install -y \
+  python3-openrazer \
+  python3-venv \
+  python3-pip \
+  python3-gi \
+  gir1.2-gtk-4.0 \
+  python3-evdev
 
 python3 -m venv --system-site-packages "${VENV_DIR}"
 "${VENV_DIR}/bin/python" -m pip install --upgrade pip setuptools wheel
 "${VENV_DIR}/bin/python" -m pip install -e "${PROJECT_DIR}"
 
-mkdir -p "${CONFIG_DIR}" "${BIN_DIR}" "${SERVICE_DIR}"
+mkdir -p "${CONFIG_DIR}" "${BIN_DIR}" "${SERVICE_DIR}" "${ICON_DIR}" "${DESKTOP_DIR}"
 cp -n "${PROJECT_DIR}/examples/config.toml" "${CONFIG_DIR}/config.toml" || true
 ln -sf "${VENV_DIR}/bin/razeru-linux" "${BIN_DIR}/razeru-linux"
+ln -sf "${VENV_DIR}/bin/razeru-linux-gui" "${BIN_DIR}/razeru-linux-gui"
+install -m 0644 "${PROJECT_DIR}/assets/razeru-linux.png" "${ICON_DIR}/razeru-linux.png"
+
+cat > "${DESKTOP_DIR}/razeru-linux-gui.desktop" <<DESKTOP
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Razeru Linux GUI
+Comment=Razer layout indicator settings
+Exec=${VENV_DIR}/bin/razeru-linux-gui
+Icon=${ICON_DIR}/razeru-linux.png
+Terminal=false
+Categories=Utility;Settings;
+StartupWMClass=razeru-linux-gui
+DESKTOP
+
+cp "${DESKTOP_DIR}/razeru-linux-gui.desktop" "${DESKTOP_DIR}/${APP_ID}.desktop"
+update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true
 
 cat > "${SERVICE_DIR}/razeru-linux.service" <<SERVICE
 [Unit]
@@ -41,4 +68,5 @@ printf 'Installed.\n\n'
 printf 'Check devices:\n  %s\n' "${VENV_DIR}/bin/razeru-linux --list-devices"
 printf 'Check current layout:\n  %s\n' "${VENV_DIR}/bin/razeru-linux --print-layout"
 printf 'Run once verbosely:\n  %s\n' "${VENV_DIR}/bin/razeru-linux --once --verbose"
+printf 'Open settings GUI:\n  %s\n' "${VENV_DIR}/bin/razeru-linux-gui"
 printf 'Logs:\n  %s\n' 'journalctl --user -u razeru-linux -f'

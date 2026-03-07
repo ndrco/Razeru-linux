@@ -1,8 +1,45 @@
+config_version = 2
 poll_interval = 0.20
 backend = "auto"
 device_name_regex = "(?i)Huntsman"
 
-[layouts]
-us = [0, 255, 0]
-ru = [255, 0, 0]
-default = [64, 64, 255]
+[engine]
+tick_ms = 33
+reload_on_change = true
+disable_effects = false
+sync_mouse = false
+
+[input]
+enabled = false
+backend = "evdev"
+grab = false
+devices = []
+
+[keypress]
+enabled = false
+effect = "ripple"
+blend_mode = "max"
+color = [255, 255, 255]
+duration_ms = 450
+radius = 8.0
+
+[layouts.us.scene]
+effect = "gradient_shift"
+primary = [0, 255, 0]
+secondary = [0, 40, 0]
+speed = 0.35
+direction = "left_to_right"
+
+[layouts.ru.scene]
+effect = "gradient_shift"
+primary = [255, 0, 0]
+secondary = [40, 0, 0]
+speed = 0.35
+direction = "left_to_right"
+
+[layouts.default.scene]
+effect = "static"
+primary = [64, 64, 255]
+
+[fixed_keys]
+# R3C0 = [255, 255, 255]

@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import Iterable, List, Optional, Pattern
+from dataclasses import dataclass, field
+import logging
+from typing import Callable, Iterable, List, Optional, Pattern, Sequence, Tuple
+
+Color = Tuple[int, int, int]
+Frame = Sequence[Sequence[Color]]
+LOG = logging.getLogger(__name__)
 
 
 class RazerError(RuntimeError):
@@ -13,6 +18,37 @@ class RazerError(RuntimeError):
 class DeviceInfo:
     name: str
     serial: str
+
+
+@dataclass(slots=True)
+class DeviceCapabilitiesInfo:
+    name: str
+    serial: str
+    matrix_rows: int
+    matrix_cols: int
+    supports_static: bool
+    supports_wave: bool
+    supports_spectrum: bool
+    supports_breath_single: bool
+    supports_reactive: bool
+    supports_ripple: bool
+
+
+@dataclass(slots=True)
+class SelectedDevice:
+    name: str
+    serial: str
+    device_type: str
+    supports_matrix: bool
+    matrix_rows: int
+    matrix_cols: int
+    supports_static: bool
+    supports_wave: bool
+    supports_spectrum: bool
+    supports_breath_single: bool
+    supports_reactive: bool
+    supports_ripple: bool
+    device: object = field(repr=False)
 
 
 class RazerController:
@@ -38,17 +74,83 @@ class RazerController:
         except Exception as exc:
             raise RazerError("Unable to connect to OpenRazer daemon") from exc
 
-    def _select_devices(self, devices: Iterable[object]) -> List[object]:
-        selected = []
+    @staticmethod
+    def _cap_bool(caps: dict, key: str, fallback: bool = False) -> bool:
+        value = caps.get(key)
+        if isinstance(value, bool):
+            return value
+        if value is None:
+            return fallback
+        return bool(value)
+
+    def _to_selected_device(self, dev: object) -> Optional[SelectedDevice]:
+        name = str(getattr(dev, "name", "") or "")
+        if self._device_regex and not self._device_regex.search(name):
+            return None
+
+        fx = getattr(dev, "fx", None)
+        if fx is None:
+            return None
+
+        caps = getattr(dev, "capabilities", {})
+        if not isinstance(caps, dict):
+            caps = {}
+
+        advanced = getattr(fx, "advanced", None)
+        supports_matrix = (
+            self._cap_bool(caps, "lighting_led_matrix") and advanced is not None
+        )
+        matrix_rows = int(getattr(advanced, "rows", 0)) if supports_matrix else 0
+        matrix_cols = int(getattr(advanced, "cols", 0)) if supports_matrix else 0
+
+        supports_static = self._cap_bool(caps, "lighting_static", hasattr(fx, "static"))
+        supports_wave = self._cap_bool(caps, "lighting_wave", hasattr(fx, "wave"))
+        supports_spectrum = self._cap_bool(
+            caps, "lighting_spectrum", hasattr(fx, "spectrum")
+        )
+        supports_breath_single = self._cap_bool(
+            caps, "lighting_breath_single", hasattr(fx, "breath_single")
+        )
+        supports_reactive = self._cap_bool(
+            caps, "lighting_reactive", hasattr(fx, "reactive")
+        )
+        supports_ripple = self._cap_bool(caps, "lighting_ripple", hasattr(fx, "ripple"))
+
+        if not any(
+            [
+                supports_matrix,
+                supports_static,
+                supports_wave,
+                supports_spectrum,
+                supports_breath_single,
+                supports_reactive,
+                supports_ripple,
+            ]
+        ):
+            return None
+
+        return SelectedDevice(
+            name=name or "Unknown",
+            serial=str(getattr(dev, "serial", "")),
+            device_type=str(getattr(dev, "type", "") or "").strip().lower(),
+            supports_matrix=supports_matrix,
+            matrix_rows=matrix_rows,
+            matrix_cols=matrix_cols,
+            supports_static=supports_static,
+            supports_wave=supports_wave,
+            supports_spectrum=supports_spectrum,
+            supports_breath_single=supports_breath_single,
+            supports_reactive=supports_reactive,
+            supports_ripple=supports_ripple,
+            device=dev,
+        )
+
+    def _select_devices(self, devices: Iterable[object]) -> List[SelectedDevice]:
+        selected: List[SelectedDevice] = []
         for dev in devices:
-            name = getattr(dev, "name", "") or ""
-            if self._device_regex and not self._device_regex.search(name):
-                continue
-            if not hasattr(dev, "fx"):
-                continue
-            if not hasattr(getattr(dev, "fx"), "static"):
-                continue
-            selected.append(dev)
+            info = self._to_selected_device(dev)
+            if info is not None:
+                selected.append(info)
         return selected
 
     def list_devices(self) -> List[DeviceInfo]:
@@ -63,16 +165,210 @@ class RazerController:
         return result
 
     @property
-    def selected_count(self) -> int:
-        return len(self._devices)
+    def has_matrix_devices(self) -> bool:
+        return any(dev.supports_matrix for dev in self._devices)
 
-    def set_static(self, r: int, g: int, b: int) -> int:
-        applied = 0
+    def capabilities(self) -> List[DeviceCapabilitiesInfo]:
+        out: List[DeviceCapabilitiesInfo] = []
         for dev in self._devices:
-            dev.fx.static(int(r), int(g), int(b))
-            applied += 1
-        if applied == 0:
-            raise RazerError(
-                "No matching Razer devices with a static lighting effect were found"
+            out.append(
+                DeviceCapabilitiesInfo(
+                    name=dev.name,
+                    serial=dev.serial,
+                    matrix_rows=dev.matrix_rows,
+                    matrix_cols=dev.matrix_cols,
+                    supports_static=dev.supports_static,
+                    supports_wave=dev.supports_wave,
+                    supports_spectrum=dev.supports_spectrum,
+                    supports_breath_single=dev.supports_breath_single,
+                    supports_reactive=dev.supports_reactive,
+                    supports_ripple=dev.supports_ripple,
+                )
             )
+        return out
+
+    def selected_devices(self) -> List[SelectedDevice]:
+        return list(self._devices)
+
+    def _apply_matrix_frame(self, info: SelectedDevice, frame: Frame) -> bool:
+        if not info.supports_matrix:
+            return False
+        fx = getattr(info.device, "fx", None)
+        if fx is None or getattr(fx, "advanced", None) is None:
+            return False
+        advanced = fx.advanced
+
+        rows = min(info.matrix_rows, len(frame))
+        cols = min(info.matrix_cols, len(frame[0]) if rows else 0)
+        if rows <= 0 or cols <= 0:
+            return False
+
+        advanced.matrix.reset()
+        for row in range(rows):
+            row_data = frame[row]
+            for col in range(cols):
+                advanced.matrix[row, col] = row_data[col]
+        advanced.draw()
+        return True
+
+    def apply_matrix_frames(
+        self, frame_provider: Callable[[int, int], Frame]
+    ) -> int:
+        applied = 0
+        for info in self._devices:
+            if not info.supports_matrix:
+                continue
+            try:
+                frame = frame_provider(info.matrix_rows, info.matrix_cols)
+                if self._apply_matrix_frame(info, frame):
+                    applied += 1
+            except Exception:
+                LOG.exception("failed to apply matrix frame on %s (%s)", info.name, info.serial)
+        return applied
+
+    def _apply_hardware_scene_to_device(
+        self,
+        info: SelectedDevice,
+        effect: str,
+        primary: Color,
+        direction: str,
+    ) -> bool:
+        fx = getattr(info.device, "fx", None)
+        if fx is None:
+            return False
+
+        if effect == "spectrum" and info.supports_spectrum:
+            fx.spectrum()
+            return True
+
+        if effect in {"wave", "wave_sweep"} and info.supports_wave:
+            try:
+                from openrazer.client import constants as c
+            except Exception:
+                c = None
+            if c is None:
+                return False
+            wave_dir = c.WAVE_LEFT if direction == "right_to_left" else c.WAVE_RIGHT
+            fx.wave(wave_dir)
+            return True
+
+        if effect == "breath" and info.supports_breath_single:
+            fx.breath_single(*primary)
+            return True
+
+        if info.supports_static:
+            fx.static(*primary)
+            return True
+        return False
+
+    def apply_non_matrix_scene(
+        self, effect: str, primary: Color, direction: str = "left_to_right"
+    ) -> int:
+        applied = 0
+        for info in self._devices:
+            if info.supports_matrix:
+                continue
+            try:
+                if self._apply_hardware_scene_to_device(info, effect, primary, direction):
+                    applied += 1
+            except Exception:
+                LOG.exception(
+                    "failed to apply hardware scene on %s (%s)",
+                    info.name,
+                    info.serial,
+                )
+        return applied
+
+    @staticmethod
+    def _call_static_if_supported(target: object, color: Color) -> bool:
+        static_fn = getattr(target, "static", None)
+        if static_fn is None:
+            return False
+        result = static_fn(int(color[0]), int(color[1]), int(color[2]))
+        # OpenRazer methods usually return bool, but treat None as "called".
+        return True if result is None else bool(result)
+
+    def _apply_misc_leds_static(self, fx: object, color: Color) -> bool:
+        misc = getattr(fx, "misc", None)
+        if misc is None:
+            return False
+
+        updated = False
+        # Many mice expose per-zone LEDs instead of global fx.static.
+        zone_attrs = (
+            "logo",
+            "scroll_wheel",
+            "left",
+            "right",
+            "backlight",
+            "charging",
+            "fast_charging",
+            "fully_charged",
+        )
+        for zone_attr in zone_attrs:
+            led = getattr(misc, zone_attr, None)
+            if led is None:
+                continue
+            try:
+                if self._call_static_if_supported(led, color):
+                    updated = True
+            except Exception:
+                LOG.exception("failed to set mouse zone '%s' static color", zone_attr)
+        return updated
+
+    def apply_mouse_static(
+        self, color: Color, include_unfiltered: bool = False
+    ) -> int:
+        applied = 0
+        devices = self._manager.devices if include_unfiltered else [d.device for d in self._devices]
+        for dev in devices:
+            try:
+                dev_type = str(getattr(dev, "type", "") or "").strip().lower()
+                if dev_type not in {"mouse", "mousemat"}:
+                    continue
+
+                fx = getattr(dev, "fx", None)
+                if fx is None:
+                    continue
+
+                device_applied = False
+
+                if hasattr(fx, "static"):
+                    try:
+                        device_applied = self._call_static_if_supported(fx, color)
+                    except Exception:
+                        LOG.exception(
+                            "failed to apply global static for mouse on %s (%s)",
+                            str(getattr(dev, "name", "Unknown")),
+                            str(getattr(dev, "serial", "")),
+                        )
+
+                if not device_applied:
+                    advanced = getattr(fx, "advanced", None)
+                    if advanced is not None:
+                        rows = int(getattr(advanced, "rows", 0))
+                        cols = int(getattr(advanced, "cols", 0))
+                        if rows > 0 and cols > 0:
+                            advanced.matrix.reset()
+                            for row in range(rows):
+                                for col in range(cols):
+                                    advanced.matrix[row, col] = (
+                                        int(color[0]),
+                                        int(color[1]),
+                                        int(color[2]),
+                                    )
+                            advanced.draw()
+                            device_applied = True
+
+                if not device_applied:
+                    device_applied = self._apply_misc_leds_static(fx, color)
+
+                if device_applied:
+                    applied += 1
+            except Exception:
+                LOG.exception(
+                    "failed to apply mouse static on %s (%s)",
+                    str(getattr(dev, "name", "Unknown")),
+                    str(getattr(dev, "serial", "")),
+                )
         return applied

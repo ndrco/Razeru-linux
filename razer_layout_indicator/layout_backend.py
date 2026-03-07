@@ -4,7 +4,7 @@ import ast
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 
@@ -15,6 +15,7 @@ class LayoutBackendError(RuntimeError):
 @dataclass(slots=True)
 class LayoutBackend:
     mode: str = "auto"
+    _gnome_layout_strategy: Optional[str] = field(default=None, init=False, repr=False)
 
     def resolve(self) -> str:
         mode = self.mode.lower()
@@ -45,6 +46,23 @@ class LayoutBackend:
         except Exception:
             return set()
 
+    def _detect_gnome_layout_strategy(self) -> str:
+        if self._gnome_layout_strategy is not None:
+            return self._gnome_layout_strategy
+
+        keys = self._list_keys()
+        if not keys or "mru-sources" in keys:
+            self._gnome_layout_strategy = "mru"
+            return self._gnome_layout_strategy
+
+        if {"current", "sources"}.issubset(keys):
+            self._gnome_layout_strategy = "current_sources"
+            return self._gnome_layout_strategy
+
+        # Unknown schema shape: try the newer path first.
+        self._gnome_layout_strategy = "mru"
+        return self._gnome_layout_strategy
+
     @staticmethod
     def _extract_layout_from_sources_literal(text: str, index: int = 0) -> Optional[str]:
         try:
@@ -69,35 +87,46 @@ class LayoutBackend:
         except Exception:
             return None
 
+    def _current_layout_gnome_mru(self) -> Optional[str]:
+        try:
+            out = self._run(
+                "gsettings", "get", "org.gnome.desktop.input-sources", "mru-sources"
+            )
+            return self._extract_layout_from_sources_literal(out, 0)
+        except Exception:
+            return None
+
+    def _current_layout_gnome_current_sources(self) -> Optional[str]:
+        try:
+            current_str = self._run(
+                "gsettings", "get", "org.gnome.desktop.input-sources", "current"
+            )
+            sources_str = self._run(
+                "gsettings", "get", "org.gnome.desktop.input-sources", "sources"
+            )
+            current_idx = int(str(current_str).replace("uint32", "").strip())
+            return self._extract_layout_from_sources_literal(sources_str, current_idx)
+        except Exception:
+            return None
+
     def _current_layout_gnome(self) -> Optional[str]:
-        keys = self._list_keys()
+        strategy = self._detect_gnome_layout_strategy()
 
-        # Основной путь для GNOME: активная раскладка — первый элемент mru-sources
-        if not keys or "mru-sources" in keys:
-            try:
-                out = self._run(
-                    "gsettings", "get", "org.gnome.desktop.input-sources", "mru-sources"
-                )
-                layout = self._extract_layout_from_sources_literal(out, 0)
-                if layout:
-                    return layout
-            except Exception:
-                pass
-
-        # Запасной путь: current + sources
-        if not keys or {"current", "sources"}.issubset(keys):
-            try:
-                current_str = self._run(
-                    "gsettings", "get", "org.gnome.desktop.input-sources", "current"
-                )
-                sources_str = self._run(
-                    "gsettings", "get", "org.gnome.desktop.input-sources", "sources"
-                )
-                current_idx = int(str(current_str).replace("uint32", "").strip())
-                layout = self._extract_layout_from_sources_literal(sources_str, current_idx)
-                if layout:
-                    return layout
-            except Exception:
-                pass
+        if strategy == "mru":
+            layout = self._current_layout_gnome_mru()
+            if layout:
+                return layout
+            layout = self._current_layout_gnome_current_sources()
+            if layout:
+                self._gnome_layout_strategy = "current_sources"
+                return layout
+        else:
+            layout = self._current_layout_gnome_current_sources()
+            if layout:
+                return layout
+            layout = self._current_layout_gnome_mru()
+            if layout:
+                self._gnome_layout_strategy = "mru"
+                return layout
 
         raise LayoutBackendError("Unable to determine current layout via GNOME gsettings")
