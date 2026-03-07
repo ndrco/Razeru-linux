@@ -1,0 +1,8 @@
+poll_interval = 0.20
+backend = "auto"
+device_name_regex = "(?i)Huntsman"
+
+[layouts]
+us = [0, 255, 0]
+ru = [255, 0, 0]
+default = [64, 64, 255]

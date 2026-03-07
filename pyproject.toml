@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "razer-layout-indicator"
+version = "0.2.0"
+description = "Change Razer keyboard color when the Linux layout changes"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+  { name = "OpenAI" }
+]
+dependencies = []
+
+[project.scripts]
+razer-layout-indicator = "razer_layout_indicator.cli:main"
+
+[tool.setuptools]
+packages = ["razer_layout_indicator"]
