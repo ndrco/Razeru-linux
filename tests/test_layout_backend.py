@@ -1,9 +1,43 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from razer_layout_indicator.layout_backend import LayoutBackend
+
+
+class _FakeStdout:
+    def __init__(self, lines):
+        self._lines = list(lines)
+        self.closed = False
+
+    def __iter__(self):
+        return iter(self._lines)
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeProc:
+    def __init__(self, lines=None, poll_result=None):
+        self.stdout = _FakeStdout(lines or [])
+        self._poll_result = poll_result
+        self.terminated = False
+        self.killed = False
+        self.wait_calls = 0
+
+    def poll(self):
+        return self._poll_result
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        self.wait_calls += 1
+        return 0
+
+    def kill(self):
+        self.killed = True
 
 
 class LayoutBackendTests(unittest.TestCase):
@@ -41,6 +75,60 @@ class LayoutBackendTests(unittest.TestCase):
             called_keys,
             ["mru-sources", "current", "sources", "current", "sources"],
         )
+
+    @patch("razer_layout_indicator.layout_backend.shutil.which", return_value="/usr/bin/gsettings")
+    @patch("razer_layout_indicator.layout_backend.subprocess.Popen", side_effect=OSError("boom"))
+    def test_start_layout_events_returns_false_when_monitor_unavailable(
+        self,
+        _popen_mock,
+        _which_mock,
+    ):
+        backend = LayoutBackend(mode="gnome")
+        started = backend.start_layout_events(lambda _layout: None)
+        self.assertFalse(started)
+
+    @patch("razer_layout_indicator.layout_backend.shutil.which", return_value="/usr/bin/gsettings")
+    @patch("razer_layout_indicator.layout_backend.subprocess.Popen")
+    def test_start_layout_events_returns_true(self, popen_mock, _which_mock):
+        backend = LayoutBackend(mode="gnome")
+        popen_mock.return_value = _FakeProc(lines=["changed\n"], poll_result=None)
+
+        with patch.object(LayoutBackend, "_layout_event_monitor_loop", return_value=None):
+            started = backend.start_layout_events(lambda _layout: None)
+        backend.stop_layout_events()
+
+        self.assertTrue(started)
+
+    def test_layout_event_callback_deduplicates_same_layout(self):
+        backend = LayoutBackend(mode="gnome")
+        received = []
+        backend._layout_event_callback = received.append
+        proc = _FakeProc(lines=["a\n", "b\n", "c\n"], poll_result=None)
+
+        with patch.object(
+            LayoutBackend,
+            "_current_layout_gnome",
+            side_effect=["us", "us", "ru"],
+        ):
+            with patch("razer_layout_indicator.layout_backend.LOG.warning"):
+                backend._layout_event_monitor_loop(proc)
+
+        self.assertEqual(received, ["us", "ru"])
+
+    def test_stop_layout_events_terminates_process(self):
+        backend = LayoutBackend(mode="gnome")
+        proc = _FakeProc(lines=[], poll_result=None)
+        thread = Mock()
+        thread.is_alive.return_value = False
+        backend._layout_event_proc = proc
+        backend._layout_event_thread = thread
+
+        backend.stop_layout_events()
+
+        self.assertTrue(proc.terminated)
+        self.assertEqual(proc.wait_calls, 1)
+        self.assertIsNone(backend._layout_event_proc)
+        self.assertIsNone(backend._layout_event_thread)
 
 
 if __name__ == "__main__":

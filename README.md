@@ -1,32 +1,35 @@
-# Razeru-linux
+# Razeru Linux
 
-User-space демон для Linux: следит за текущей раскладкой и управляет подсветкой Razer через OpenRazer.
+A Linux user-space daemon that tracks the current keyboard layout and controls Razer lighting through OpenRazer.
 
-Что есть сейчас:
-- сцены подсветки по раскладке (`static`, `gradient_shift`, `breath`, `wave_sweep`);
-- fixed keys (фиксированный цвет отдельных клавиш);
-- keypress overlay (`reactive`/`ripple`) через `evdev`;
-- авто-перезагрузка конфига по изменению файла;
-- GTK4 GUI (`razeru-linux-gui`) с палитрой цветов и визуальным редактором fixed keys.
+## Features
 
-## Что нужно в системе
+- Layout-based scenes (`static`, `gradient_shift`, `breath`, `wave_sweep`)
+- Event-driven layout detection on GNOME (`gsettings monitor`) with polling fallback
+- Fixed keys (persistent custom color per key)
+- Keypress overlay effects (`reactive` / `ripple`) via `evdev`
+- Automatic config reload on file changes
+- GTK4 GUI (`razeru-linux-gui`) with color pickers and a visual fixed-keys editor
 
-Установлено через `apt`:
+## System Requirements
+
+Install with `apt`:
+
 - `python3-openrazer`
 - `python3-gi`
 - `gir1.2-gtk-4.0`
 - `python3-venv`
 - `python3-evdev`
 
-OpenRazer должен уже видеть клавиатуру.
+OpenRazer must already detect your device.
 
-## Установка
+## Installation
 
 ```bash
 ./scripts/install_user.sh
 ```
 
-## Проверка
+## Quick Checks
 
 ```bash
 ~/.venvs/razeru-linux/bin/razeru-linux --list-devices
@@ -37,33 +40,36 @@ OpenRazer должен уже видеть клавиатуру.
 ~/.venvs/razeru-linux/bin/razeru-linux-gui
 ```
 
-В GUI:
-- вкладка `Layout Scene`: выбор цветов через палитру (`Primary`/`Secondary`);
-- вкладка `Key Press`: выбор цвета эффекта через палитру + режим наложения (`max`/`replace`);
-- вкладка `Fixed Keys`: раскладка-клавиатура 6x22, клик по клавише красит её в выбранный цвет; список назначений снизу имеет фиксированную высоту и прокрутку;
-- `Erase Mode` удаляет fixed key по клику, `Clear All Fixed Keys` очищает все.
-- вкладка `General`: `Disable All Effects` отключает динамику/keypress/fixed keys и оставляет только статический цвет раскладки.
-- вкладка `General`: `Sync Mouse Lighting With Keyboard` меняет цвет подсветки мыши вместе с раскладкой клавиатуры.
-- вкладка `General`: `About` с полупрозрачной картинкой в нижнем левом углу (как в оригинале).
+## GUI Overview
 
-## Конфиг
+- `Layout Scene`: set scene/effect and primary/secondary colors for each layout
+- `Key Press`: choose keypress effect color and blend mode (`max` / `replace`)
+- `Fixed Keys`: paint specific keys in a 6x22 matrix, erase, or clear all
+- `General`:
+  - `Disable All Effects` keeps only static layout color
+  - `Sync Mouse Lighting With Keyboard` applies layout color to mouse zones
 
-После установки файл конфигурации окажется здесь:
+## Configuration
+
+After installation, config is located at:
 
 ```bash
 ~/.config/razeru-linux/config.toml
 ```
 
-Пример конфигурации:
+See the example config:
 
 ```bash
 cat examples/config.toml
 ```
 
-### Примечание про keypress (`evdev`)
+`poll_interval` is used as a fallback/health-check interval.
+When GNOME event watcher is active, polling is reduced to `max(1.0, poll_interval)`.
 
-Если `keypress` включён, процессу нужен доступ к `/dev/input/event*`.
-Обычно это означает запуск под пользователем в группе `input`.
+### Note About `evdev` Keypress Effects
+
+If keypress effects are enabled, the process needs access to `/dev/input/event*`.
+Usually this means running as a user in the `input` group.
 
 ## systemd --user
 

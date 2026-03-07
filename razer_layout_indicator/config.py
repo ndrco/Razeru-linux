@@ -50,7 +50,7 @@ class KeypressConfig:
 @dataclass(slots=True)
 class AppConfig:
     config_version: int = 2
-    poll_interval: float = 0.20
+    poll_interval: float = 0.35
     backend: str = "auto"
     device_name_regex: Optional[str] = None
     engine: EngineConfig = field(default_factory=EngineConfig)

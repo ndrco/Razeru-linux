@@ -7,9 +7,23 @@ name = "Razeru-linux"
 version = "0.3.0"
 description = "Change Razer keyboard color when the Linux layout changes"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 authors = [
-  { name = "OpenAI" }
+  { name = "NDR Co", email = "ndrco@yahoo.com" }
+]
+keywords = ["linux", "razer", "openrazer", "keyboard", "layout", "rgb"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: X11 Applications :: GTK",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: System :: Hardware",
 ]
 dependencies = [
   "evdev>=1.7",

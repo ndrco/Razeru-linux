@@ -34,6 +34,9 @@ class App:
         self._keypress_points: Deque[KeypressPoint] = deque()
         self._keypress_lock = threading.Lock()
         self._input_backend: Optional[EvdevInputBackend] = None
+        self._layout_events: Deque[str] = deque()
+        self._layout_events_lock = threading.Lock()
+        self._layout_event_watcher_active = False
 
         self._matrix_force_render = True
         self._had_keypress_points = False
@@ -118,6 +121,64 @@ class App:
         if self._input_backend is not None:
             self._input_backend.stop()
             self._input_backend = None
+
+    def _layout_event_callback(self, layout: str) -> None:
+        with self._layout_events_lock:
+            if self._layout_events and self._layout_events[-1] == layout:
+                return
+            self._layout_events.append(layout)
+
+    def _drain_layout_events(self) -> List[str]:
+        with self._layout_events_lock:
+            events = list(self._layout_events)
+            self._layout_events.clear()
+        return events
+
+    def _consume_layout_events(self, now_s: float) -> bool:
+        consumed = False
+        for layout in self._drain_layout_events():
+            if layout and layout != self._last_layout:
+                self._activate_layout(layout, now_s)
+                consumed = True
+        return consumed
+
+    def _start_layout_event_watcher(self) -> None:
+        self._layout_event_watcher_active = False
+        try:
+            self.backend.stop_layout_events()
+        except Exception:
+            LOG.exception("failed to stop previous layout event watcher")
+
+        try:
+            self._layout_event_watcher_active = self.backend.start_layout_events(
+                self._layout_event_callback
+            )
+        except Exception:
+            LOG.exception("failed to start layout event watcher")
+            self._layout_event_watcher_active = False
+
+        if self._layout_event_watcher_active:
+            LOG.info("layout event watcher started")
+        else:
+            LOG.info("layout event watcher unavailable, using polling")
+
+    def _stop_layout_event_watcher(self) -> None:
+        self._layout_event_watcher_active = False
+        try:
+            self.backend.stop_layout_events()
+        except Exception:
+            LOG.exception("failed to stop layout event watcher")
+        with self._layout_events_lock:
+            self._layout_events.clear()
+
+    def _layout_poll_interval_s(self) -> float:
+        base = max(0.05, self.config.poll_interval)
+        if self._layout_event_watcher_active and not self.backend.layout_events_running():
+            self._layout_event_watcher_active = False
+            LOG.warning("layout event watcher is not running, switching to polling mode")
+        if self._layout_event_watcher_active:
+            return max(1.0, base)
+        return base
 
     def _start_input_backend_if_needed(self) -> None:
         self._stop_input_backend()
@@ -252,9 +313,11 @@ class App:
 
         new_cfg = load_config(self.config_path)
         old_cfg = self.config
+        backend_changed = old_cfg.backend != new_cfg.backend
+        old_backend = self.backend
 
         new_backend = self.backend
-        if old_cfg.backend != new_cfg.backend:
+        if backend_changed:
             new_backend = LayoutBackend(new_cfg.backend)
 
         new_razer = self.razer
@@ -270,6 +333,12 @@ class App:
         if refresh_mouse:
             new_mouse_razer, new_mouse_warned = self._build_mouse_controller(new_cfg)
 
+        if backend_changed:
+            try:
+                old_backend.stop_layout_events()
+            except Exception:
+                LOG.exception("failed to stop layout watcher on previous backend")
+
         # Commit atomically only after all critical components are ready.
         self.config = new_cfg
         self.backend = new_backend
@@ -278,6 +347,9 @@ class App:
             self._mouse_razer = new_mouse_razer
             self._mouse_sync_no_device_warned = new_mouse_warned
         self._last_config_mtime_ns = mtime_ns
+
+        if backend_changed:
+            self._start_layout_event_watcher()
 
         self._start_input_backend_if_needed()
         self._matrix_force_render = True
@@ -317,6 +389,7 @@ class App:
 
     def loop_forever(self) -> None:
         self._start_input_backend_if_needed()
+        self._start_layout_event_watcher()
         next_layout_check = 0.0
         next_render = 0.0
         next_reload_check = 0.0
@@ -325,11 +398,13 @@ class App:
             while True:
                 now_s = time.monotonic()
                 try:
+                    self._consume_layout_events(now_s)
+
                     if now_s >= next_layout_check:
                         layout = self.backend.current_layout()
                         if layout and layout != self._last_layout:
                             self._activate_layout(layout, now_s)
-                        next_layout_check = now_s + max(0.05, self.config.poll_interval)
+                        next_layout_check = now_s + self._layout_poll_interval_s()
 
                     self._prune_keypress_points(now_s)
 
@@ -351,4 +426,5 @@ class App:
                 sleep_for = max(0.005, sleep_until - time.monotonic())
                 time.sleep(sleep_for)
         finally:
+            self._stop_layout_event_watcher()
             self._stop_input_backend()

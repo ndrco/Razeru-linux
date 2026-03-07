@@ -1,6 +1,31 @@
 .venv/
+.venv*/
+venv/
+env/
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
 *.egg-info/
+
+# Packaging / build
+build/
+dist/
+*.egg
+pip-wheel-metadata/
+
+# Test / tooling cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
