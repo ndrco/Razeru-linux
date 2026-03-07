@@ -1,4 +1,4 @@
-# razer-layout-indicator
+# Razeru-linux
 
 Небольшой user-space демон для Ubuntu/Linux: следит за текущей раскладкой и меняет цвет Razer-клавиатуры через OpenRazer.
 
@@ -25,9 +25,9 @@ OpenRazer должен уже видеть клавиатуру.
 ## Проверка
 
 ```bash
-~/.venvs/razer-layout-indicator/bin/razer-layout-indicator --list-devices
-~/.venvs/razer-layout-indicator/bin/razer-layout-indicator --print-layout
-~/.venvs/razer-layout-indicator/bin/razer-layout-indicator --once --verbose
+~/.venvs/razeru-linux/bin/razeru-linux --list-devices
+~/.venvs/razeru-linux/bin/razeru-linux --print-layout
+~/.venvs/razeru-linux/bin/razeru-linux --once --verbose
 ```
 
 ## Конфиг
@@ -35,7 +35,7 @@ OpenRazer должен уже видеть клавиатуру.
 После установки файл конфигурации окажется здесь:
 
 ```bash
-~/.config/razer-layout-indicator/config.toml
+~/.config/razeru-linux/config.toml
 ```
 
 Пример:
@@ -54,7 +54,7 @@ default = [64, 64, 255]
 ## systemd --user
 
 ```bash
-systemctl --user status razer-layout-indicator
-journalctl --user -u razer-layout-indicator -f
-systemctl --user restart razer-layout-indicator
+systemctl --user status razeru-linux
+journalctl --user -u razeru-linux -f
+systemctl --user restart razeru-linux
 ```

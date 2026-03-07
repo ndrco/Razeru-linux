@@ -7,7 +7,7 @@ import tomllib
 from typing import Dict, Optional, Tuple
 
 Color = Tuple[int, int, int]
-DEFAULT_CONFIG_PATH = Path.home() / ".config" / "razer-layout-indicator" / "config.toml"
+DEFAULT_CONFIG_PATH = Path.home() / ".config" / "razeru-linux" / "config.toml"
 DEFAULT_CONFIG_TEXT = """poll_interval = 0.20
 backend = "auto"
 device_name_regex = "(?i)Huntsman"
