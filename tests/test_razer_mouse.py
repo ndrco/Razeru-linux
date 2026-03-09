@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 import unittest
 
-from razer_layout_indicator.razer import RazerController
+from razer_layout_indicator.razer import RazerController, SelectedDevice
 
 
 class _FakeLed:
@@ -32,6 +32,32 @@ class _FakeManager:
         self.devices = devices
 
 
+class _FakeMatrix:
+    def __init__(self):
+        self.reset_calls = 0
+        self.values = {}
+
+    def reset(self):
+        self.reset_calls += 1
+
+    def __setitem__(self, key, value):
+        self.values[key] = value
+
+
+class _FakeAdvanced:
+    def __init__(self, fail_draw: bool = False):
+        self.rows = 1
+        self.cols = 1
+        self.matrix = _FakeMatrix()
+        self.fail_draw = fail_draw
+        self.draw_calls = 0
+
+    def draw(self):
+        self.draw_calls += 1
+        if self.fail_draw:
+            raise RuntimeError("stale device handle")
+
+
 class RazerMouseSyncTests(unittest.TestCase):
     @staticmethod
     def _new_controller(devices):
@@ -39,6 +65,28 @@ class RazerMouseSyncTests(unittest.TestCase):
         controller._manager = _FakeManager(devices)
         controller._devices = []
         return controller
+
+    @staticmethod
+    def _matrix_device(name: str, serial: str, fail_draw: bool):
+        advanced = _FakeAdvanced(fail_draw=fail_draw)
+        fx = SimpleNamespace(advanced=advanced)
+        dev = SimpleNamespace(type="keyboard", name=name, serial=serial, fx=fx)
+        info = SelectedDevice(
+            name=name,
+            serial=serial,
+            device_type="keyboard",
+            supports_matrix=True,
+            matrix_rows=1,
+            matrix_cols=1,
+            supports_static=False,
+            supports_wave=False,
+            supports_spectrum=False,
+            supports_breath_single=False,
+            supports_reactive=False,
+            supports_ripple=False,
+            device=dev,
+        )
+        return info, advanced
 
     def test_apply_mouse_static_uses_misc_leds_when_global_static_returns_false(self):
         logo = _FakeLed(ok=True)
@@ -75,6 +123,24 @@ class RazerMouseSyncTests(unittest.TestCase):
 
         self.assertEqual(applied, 0)
         self.assertEqual(keyboard.fx.static_calls, [])
+
+    def test_apply_matrix_frames_reconnects_after_total_failure(self):
+        stale_info, stale_advanced = self._matrix_device("Keyboard", "OLD", fail_draw=True)
+        fresh_info, fresh_advanced = self._matrix_device("Keyboard", "NEW", fail_draw=False)
+        controller = self._new_controller([stale_info.device])
+        controller._devices = [stale_info]
+
+        controller._create_manager = lambda: _FakeManager([fresh_info.device])  # type: ignore[attr-defined]
+        controller._select_devices = (  # type: ignore[attr-defined]
+            lambda _devices: [fresh_info]
+        )
+
+        applied = controller.apply_matrix_frames(lambda _rows, _cols: [[(12, 34, 56)]])
+
+        self.assertEqual(applied, 1)
+        self.assertEqual(stale_advanced.draw_calls, 1)
+        self.assertEqual(fresh_advanced.draw_calls, 1)
+        self.assertEqual(controller._devices[0].serial, "NEW")
 
 
 if __name__ == "__main__":

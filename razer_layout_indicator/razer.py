@@ -211,19 +211,48 @@ class RazerController:
         advanced.draw()
         return True
 
-    def apply_matrix_frames(
+    def _refresh_manager_devices(self) -> bool:
+        try:
+            manager = self._create_manager()
+            devices = self._select_devices(manager.devices)
+        except Exception:
+            LOG.exception("failed to reconnect to OpenRazer daemon")
+            return False
+        self._manager = manager
+        self._devices = devices
+        LOG.info("reconnected to OpenRazer daemon, selected devices=%s", len(devices))
+        return True
+
+    def _apply_matrix_frames_once(
         self, frame_provider: Callable[[int, int], Frame]
-    ) -> int:
+    ) -> tuple[int, int, int]:
         applied = 0
+        failed = 0
+        attempted = 0
         for info in self._devices:
             if not info.supports_matrix:
                 continue
+            attempted += 1
             try:
                 frame = frame_provider(info.matrix_rows, info.matrix_cols)
                 if self._apply_matrix_frame(info, frame):
                     applied += 1
             except Exception:
+                failed += 1
                 LOG.exception("failed to apply matrix frame on %s (%s)", info.name, info.serial)
+        return applied, failed, attempted
+
+    def apply_matrix_frames(
+        self, frame_provider: Callable[[int, int], Frame]
+    ) -> int:
+        applied, failed, attempted = self._apply_matrix_frames_once(frame_provider)
+        if attempted > 0 and applied == 0 and failed > 0:
+            LOG.warning(
+                "matrix frame updates failed on all devices, trying OpenRazer reconnect"
+            )
+            if self._refresh_manager_devices():
+                retry_applied, _, _ = self._apply_matrix_frames_once(frame_provider)
+                return retry_applied
         return applied
 
     def _apply_hardware_scene_to_device(
