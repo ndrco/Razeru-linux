@@ -78,3 +78,6 @@ systemctl --user status razeru-linux
 journalctl --user -u razeru-linux -f
 systemctl --user restart razeru-linux
 ```
+
+The GTK GUI also includes a `Restart Service` button that runs the same
+`systemctl --user restart razeru-linux.service` command.

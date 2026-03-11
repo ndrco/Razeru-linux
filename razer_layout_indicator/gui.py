@@ -29,6 +29,7 @@ APP_ID = "com.razeru.linux.gui"
 APP_PRGNAME = "razeru-linux-gui"
 APP_DISPLAY_NAME = "Razeru Linux GUI"
 APP_ICON_NAME = "razeru-linux"
+SYSTEMD_SERVICE_NAME = "razeru-linux.service"
 ABOUT_IMAGE_PATH = Path(__file__).resolve().parent.parent / "assets" / "about.png"
 
 
@@ -154,6 +155,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.test_btn = Gtk.Button(label="Test")
         self.test_btn.connect("clicked", self._on_test_clicked)
         button_row.append(self.test_btn)
+
+        self.restart_service_btn = Gtk.Button(label="Restart Service")
+        self.restart_service_btn.connect("clicked", self._on_restart_service_clicked)
+        button_row.append(self.restart_service_btn)
 
         self.status_label = Gtk.Label(xalign=0.0)
         root.append(self.status_label)
@@ -661,6 +666,15 @@ class MainWindow(Gtk.ApplicationWindow):
         worker = threading.Thread(target=self._run_test_once, daemon=True)
         worker.start()
 
+    def _on_restart_service_clicked(self, _widget) -> None:
+        if not self.restart_service_btn.get_sensitive():
+            return
+
+        self.restart_service_btn.set_sensitive(False)
+        self._set_status(f"Restarting {SYSTEMD_SERVICE_NAME}...")
+        worker = threading.Thread(target=self._run_restart_service, daemon=True)
+        worker.start()
+
     def _run_test_once(self) -> None:
         cmd = [
             sys.executable,
@@ -688,8 +702,38 @@ class MainWindow(Gtk.ApplicationWindow):
 
         GLib.idle_add(self._on_test_finished, message)
 
+    def _run_restart_service(self) -> None:
+        cmd = [
+            "systemctl",
+            "--user",
+            "restart",
+            SYSTEMD_SERVICE_NAME,
+        ]
+        try:
+            result = subprocess.run(
+                cmd,
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            if result.returncode == 0:
+                message = f"Service restarted: {SYSTEMD_SERVICE_NAME}"
+            else:
+                detail = result.stderr.strip() or result.stdout.strip() or "unknown error"
+                message = f"Restart failed: {detail}"
+        except Exception as exc:
+            message = f"Restart failed: {exc}"
+
+        GLib.idle_add(self._on_restart_service_finished, message)
+
     def _on_test_finished(self, message: str) -> bool:
         self.test_btn.set_sensitive(True)
+        self._set_status(message)
+        return False
+
+    def _on_restart_service_finished(self, message: str) -> bool:
+        self.restart_service_btn.set_sensitive(True)
         self._set_status(message)
         return False
 
