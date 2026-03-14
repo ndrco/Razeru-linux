@@ -79,5 +79,9 @@ journalctl --user -u razeru-linux -f
 systemctl --user restart razeru-linux
 ```
 
+The installer binds `razeru-linux.service` to `graphical-session.target`, so the
+daemon is restarted cleanly when the desktop session ends and starts again
+(helpful for GNOME Remote Login / RDP session switches).
+
 The GTK GUI also includes a `Restart Service` button that runs the same
 `systemctl --user restart razeru-linux.service` command.

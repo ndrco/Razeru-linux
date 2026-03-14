@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from razer_layout_indicator.razer import RazerController, SelectedDevice
 
@@ -139,6 +140,23 @@ class RazerMouseSyncTests(unittest.TestCase):
 
         self.assertEqual(applied, 1)
         self.assertEqual(stale_advanced.draw_calls, 1)
+        self.assertEqual(fresh_advanced.draw_calls, 1)
+        self.assertEqual(controller._devices[0].serial, "NEW")
+
+    def test_apply_matrix_frames_refreshes_when_selected_devices_are_temporarily_empty(self):
+        fresh_info, fresh_advanced = self._matrix_device("Keyboard", "NEW", fail_draw=False)
+        controller = self._new_controller([])
+        controller._devices = []
+
+        controller._create_manager = lambda: _FakeManager([fresh_info.device])  # type: ignore[attr-defined]
+        controller._select_devices = (  # type: ignore[attr-defined]
+            lambda _devices: [fresh_info]
+        )
+
+        with patch("razer_layout_indicator.razer.time.monotonic", return_value=10.0):
+            applied = controller.apply_matrix_frames(lambda _rows, _cols: [[(12, 34, 56)]])
+
+        self.assertEqual(applied, 1)
         self.assertEqual(fresh_advanced.draw_calls, 1)
         self.assertEqual(controller._devices[0].serial, "NEW")
 

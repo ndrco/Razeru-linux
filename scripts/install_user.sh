@@ -48,16 +48,17 @@ update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true
 cat > "${SERVICE_DIR}/razeru-linux.service" <<SERVICE
 [Unit]
 Description=Razer layout indicator
-After=default.target
+After=graphical-session.target
+PartOf=graphical-session.target
 
 [Service]
 Type=simple
 ExecStart=%h/.venvs/razeru-linux/bin/razeru-linux
-Restart=always
+Restart=on-failure
 RestartSec=1
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
 SERVICE
 
 systemctl --user daemon-reload

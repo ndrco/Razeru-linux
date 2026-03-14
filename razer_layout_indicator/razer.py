@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 import logging
+import time
 from typing import Callable, Iterable, List, Optional, Pattern, Sequence, Tuple
 
 Color = Tuple[int, int, int]
@@ -56,6 +57,7 @@ class RazerController:
         self._device_regex: Optional[Pattern[str]] = (
             re.compile(device_name_regex) if device_name_regex else None
         )
+        self._last_refresh_attempt_monotonic = 0.0
         self._manager = self._create_manager()
         self._devices = self._select_devices(self._manager.devices)
 
@@ -212,6 +214,7 @@ class RazerController:
         return True
 
     def _refresh_manager_devices(self) -> bool:
+        self._last_refresh_attempt_monotonic = time.monotonic()
         try:
             manager = self._create_manager()
             devices = self._select_devices(manager.devices)
@@ -222,6 +225,12 @@ class RazerController:
         self._devices = devices
         LOG.info("reconnected to OpenRazer daemon, selected devices=%s", len(devices))
         return True
+
+    def _maybe_refresh_manager_devices(self, min_interval_s: float = 3.0) -> bool:
+        last_attempt = getattr(self, "_last_refresh_attempt_monotonic", 0.0)
+        if (time.monotonic() - last_attempt) < min_interval_s:
+            return False
+        return self._refresh_manager_devices()
 
     def _apply_matrix_frames_once(
         self, frame_provider: Callable[[int, int], Frame]
@@ -246,6 +255,9 @@ class RazerController:
         self, frame_provider: Callable[[int, int], Frame]
     ) -> int:
         applied, failed, attempted = self._apply_matrix_frames_once(frame_provider)
+        if attempted == 0 and self._maybe_refresh_manager_devices():
+            retry_applied, _, _ = self._apply_matrix_frames_once(frame_provider)
+            return retry_applied
         if attempted > 0 and applied == 0 and failed > 0:
             LOG.warning(
                 "matrix frame updates failed on all devices, trying OpenRazer reconnect"
@@ -293,6 +305,9 @@ class RazerController:
     def apply_non_matrix_scene(
         self, effect: str, primary: Color, direction: str = "left_to_right"
     ) -> int:
+        if not self._devices:
+            self._maybe_refresh_manager_devices()
+
         applied = 0
         for info in self._devices:
             if info.supports_matrix:
@@ -350,6 +365,8 @@ class RazerController:
     ) -> int:
         applied = 0
         devices = self._manager.devices if include_unfiltered else [d.device for d in self._devices]
+        if not devices and self._maybe_refresh_manager_devices():
+            devices = self._manager.devices if include_unfiltered else [d.device for d in self._devices]
         for dev in devices:
             try:
                 dev_type = str(getattr(dev, "type", "") or "").strip().lower()

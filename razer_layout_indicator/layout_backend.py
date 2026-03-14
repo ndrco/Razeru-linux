@@ -15,6 +15,7 @@ class LayoutBackendError(RuntimeError):
 
 
 LOG = logging.getLogger(__name__)
+COMMAND_TIMEOUT_S = 1.5
 
 
 @dataclass(slots=True)
@@ -55,7 +56,12 @@ class LayoutBackend:
 
     @staticmethod
     def _run(*args: str) -> str:
-        return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
+        return subprocess.check_output(
+            args,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=COMMAND_TIMEOUT_S,
+        ).strip()
 
     def _list_keys(self) -> set[str]:
         try:

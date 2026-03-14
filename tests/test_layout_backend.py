@@ -41,6 +41,15 @@ class _FakeProc:
 
 
 class LayoutBackendTests(unittest.TestCase):
+    @patch("razer_layout_indicator.layout_backend.subprocess.check_output", return_value="us\n")
+    def test_run_uses_timeout(self, check_output_mock):
+        backend = LayoutBackend(mode="gnome")
+
+        value = backend._run("gsettings", "get", "org.gnome.desktop.input-sources", "mru-sources")
+
+        self.assertEqual(value, "us")
+        self.assertEqual(check_output_mock.call_args.kwargs["timeout"], 1.5)
+
     def test_caches_gnome_strategy_probe(self):
         backend = LayoutBackend(mode="gnome")
         with patch.object(LayoutBackend, "_list_keys", return_value={"mru-sources"}) as list_keys:
