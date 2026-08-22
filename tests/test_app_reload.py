@@ -117,6 +117,33 @@ class AppReloadTests(unittest.TestCase):
 
     @patch("razer_layout_indicator.app.LayoutBackend")
     @patch("razer_layout_indicator.app.RazerController")
+    def test_device_added_refreshes_handles_and_reapplies_static_scene(
+        self,
+        razer_cls_mock,
+        _layout_backend_cls_mock,
+    ):
+        cfg = self._cfg("old")
+        controller = razer_cls_mock.return_value
+        controller.refresh_devices.return_value = True
+        app = App(cfg, config_path=Path("/tmp/razeru-test-config.toml"))
+        app._last_layout = "us"
+        app._matrix_force_render = False
+        app._apply_non_matrix_scene = Mock()
+        app._apply_mouse_sync = Mock()
+        app._start_input_backend_if_needed = Mock()
+
+        app._razer_device_event_callback("added")
+        refreshed = app._consume_razer_device_events()
+
+        self.assertTrue(refreshed)
+        controller.refresh_devices.assert_called_once_with()
+        app._start_input_backend_if_needed.assert_called_once_with()
+        app._apply_non_matrix_scene.assert_called_once()
+        app._apply_mouse_sync.assert_called_once_with((0, 255, 0))
+        self.assertTrue(app._matrix_force_render)
+
+    @patch("razer_layout_indicator.app.LayoutBackend")
+    @patch("razer_layout_indicator.app.RazerController")
     @patch("razer_layout_indicator.app.load_config")
     def test_reload_restarts_layout_watcher_when_backend_changes(
         self,

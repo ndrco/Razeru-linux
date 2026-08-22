@@ -6,6 +6,7 @@ A Linux user-space daemon that tracks the current keyboard layout and controls R
 
 - Layout-based scenes (`static`, `gradient_shift`, `breath`, `wave_sweep`)
 - Event-driven layout detection on GNOME (`gsettings monitor`) with polling fallback
+- Automatic scene restore after USB/KVM disconnects via OpenRazer hotplug events
 - Fixed keys (persistent custom color per key)
 - Keypress overlay effects (`reactive` / `ripple`) via `evdev`
 - Automatic config reload on file changes

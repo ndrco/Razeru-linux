@@ -16,7 +16,7 @@ from .effects import (
 )
 from .input_backend import EvdevInputBackend, InputBackendError
 from .layout_backend import LayoutBackend
-from .razer import RazerController
+from .razer import RazerController, RazerDeviceWatcher
 
 LOG = logging.getLogger(__name__)
 
@@ -37,6 +37,10 @@ class App:
         self._layout_events: Deque[str] = deque()
         self._layout_events_lock = threading.Lock()
         self._layout_event_watcher_active = False
+        self._razer_device_events: Deque[str] = deque()
+        self._razer_device_events_lock = threading.Lock()
+        self._razer_device_watcher = RazerDeviceWatcher()
+        self._razer_device_watcher_active = False
 
         self._matrix_force_render = True
         self._had_keypress_points = False
@@ -170,6 +174,84 @@ class App:
             LOG.exception("failed to stop layout event watcher")
         with self._layout_events_lock:
             self._layout_events.clear()
+
+    def _razer_device_event_callback(self, event: str) -> None:
+        with self._razer_device_events_lock:
+            self._razer_device_events.append(event)
+
+    def _start_razer_device_watcher(self) -> None:
+        self._razer_device_watcher_active = False
+        try:
+            self._razer_device_watcher_active = self._razer_device_watcher.start(
+                self._razer_device_event_callback
+            )
+        except Exception:
+            LOG.exception("failed to start OpenRazer device watcher")
+
+        if self._razer_device_watcher_active:
+            LOG.info("OpenRazer device watcher started")
+        else:
+            LOG.warning(
+                "OpenRazer device watcher unavailable; using periodic device refresh"
+            )
+
+    def _stop_razer_device_watcher(self) -> None:
+        self._razer_device_watcher_active = False
+        try:
+            self._razer_device_watcher.stop()
+        except Exception:
+            LOG.exception("failed to stop OpenRazer device watcher")
+        with self._razer_device_events_lock:
+            self._razer_device_events.clear()
+
+    def _drain_razer_device_events(self) -> List[str]:
+        with self._razer_device_events_lock:
+            events = list(self._razer_device_events)
+            self._razer_device_events.clear()
+        return events
+
+    def _refresh_razer_devices(self, restart_input: bool = False) -> bool:
+        refreshed = False
+        try:
+            refreshed = self.razer.refresh_devices()
+        except Exception:
+            LOG.exception("failed to refresh OpenRazer devices")
+
+        if self._mouse_razer is not None:
+            try:
+                self._mouse_razer.refresh_devices()
+            except Exception:
+                LOG.exception("failed to refresh OpenRazer mouse devices")
+
+        if restart_input:
+            self._start_input_backend_if_needed()
+
+        # A static matrix scene normally renders only once. Force the next
+        # frame onto the newly created OpenRazer device object.
+        self._matrix_force_render = True
+        if self._last_layout:
+            scene = self._effective_scene(self._get_scene_for_layout(self._last_layout))
+            self._apply_non_matrix_scene(scene)
+            self._apply_mouse_sync(scene.primary)
+        return refreshed
+
+    def _consume_razer_device_events(self) -> bool:
+        events = self._drain_razer_device_events()
+        if not events:
+            return False
+        LOG.info("OpenRazer device change detected: %s", ", ".join(events))
+        return self._refresh_razer_devices(restart_input="added" in events)
+
+    def _razer_device_events_running(self) -> bool:
+        if not self._razer_device_watcher_active:
+            return False
+        if self._razer_device_watcher.running():
+            return True
+        self._razer_device_watcher_active = False
+        LOG.warning(
+            "OpenRazer device watcher stopped; switching to periodic device refresh"
+        )
+        return False
 
     def _layout_poll_interval_s(self) -> float:
         base = max(0.05, self.config.poll_interval)
@@ -390,15 +472,18 @@ class App:
     def loop_forever(self) -> None:
         self._start_input_backend_if_needed()
         self._start_layout_event_watcher()
+        self._start_razer_device_watcher()
         next_layout_check = 0.0
         next_render = 0.0
         next_reload_check = 0.0
+        next_device_check = 0.0
 
         try:
             while True:
                 now_s = time.monotonic()
                 try:
                     self._consume_layout_events(now_s)
+                    self._consume_razer_device_events()
 
                     if now_s >= next_layout_check:
                         layout = self.backend.current_layout()
@@ -416,15 +501,29 @@ class App:
                     if now_s >= next_reload_check:
                         self._maybe_reload_config(now_s)
                         next_reload_check = now_s + 1.0
+
+                    if now_s >= next_device_check:
+                        if self._razer_device_events_running():
+                            next_device_check = now_s + 1.0
+                        else:
+                            self._refresh_razer_devices(restart_input=True)
+                            next_device_check = now_s + 3.0
                 except Exception:
                     LOG.exception("iteration failed")
                     next_layout_check = now_s + 0.25
                     next_render = now_s + 0.10
                     next_reload_check = now_s + 1.0
+                    next_device_check = now_s + 1.0
 
-                sleep_until = min(next_layout_check, next_render, next_reload_check)
+                sleep_until = min(
+                    next_layout_check,
+                    next_render,
+                    next_reload_check,
+                    next_device_check,
+                )
                 sleep_for = max(0.005, sleep_until - time.monotonic())
                 time.sleep(sleep_for)
         finally:
+            self._stop_razer_device_watcher()
             self._stop_layout_event_watcher()
             self._stop_input_backend()

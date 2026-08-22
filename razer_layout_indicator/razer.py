@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 import logging
+import threading
 import time
 from typing import Callable, Iterable, List, Optional, Pattern, Sequence, Tuple
 
@@ -13,6 +14,109 @@ LOG = logging.getLogger(__name__)
 
 class RazerError(RuntimeError):
     pass
+
+
+class RazerDeviceWatcher:
+    """Watch OpenRazer's D-Bus hotplug signals on a private event loop."""
+
+    def __init__(self) -> None:
+        self._callback: Optional[Callable[[str], None]] = None
+        self._bus = None
+        self._loop = None
+        self._matches: list[object] = []
+        self._thread: Optional[threading.Thread] = None
+
+    @staticmethod
+    def _open_bus_and_loop():
+        import dbus
+        from dbus.mainloop.glib import DBusGMainLoop
+        from gi.repository import GLib
+
+        loop = GLib.MainLoop()
+        # DeviceManager has already opened the shared session bus without a
+        # GLib loop. A private connection avoids changing its dispatch model.
+        bus = dbus.SessionBus(private=True, mainloop=DBusGMainLoop())
+        return bus, loop
+
+    def _emit(self, event: str) -> None:
+        callback = self._callback
+        if callback is None:
+            return
+        try:
+            callback(event)
+        except Exception:
+            LOG.exception("OpenRazer device event callback failed")
+
+    def start(self, callback: Callable[[str], None]) -> bool:
+        self.stop()
+        try:
+            bus, loop = self._open_bus_and_loop()
+            matches = [
+                bus.add_signal_receiver(
+                    lambda: self._emit("removed"),
+                    signal_name="device_removed",
+                    dbus_interface="razer.devices",
+                    bus_name="org.razer",
+                    path="/org/razer",
+                ),
+                bus.add_signal_receiver(
+                    lambda: self._emit("added"),
+                    signal_name="device_added",
+                    dbus_interface="razer.devices",
+                    bus_name="org.razer",
+                    path="/org/razer",
+                ),
+            ]
+        except Exception:
+            LOG.exception("failed to subscribe to OpenRazer device events")
+            return False
+
+        self._callback = callback
+        self._bus = bus
+        self._loop = loop
+        self._matches = matches
+        thread = threading.Thread(
+            target=loop.run,
+            name="openrazer-device-monitor",
+            daemon=True,
+        )
+        self._thread = thread
+        thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._callback = None
+        for match in self._matches:
+            try:
+                match.remove()
+            except Exception:
+                LOG.debug("failed to remove OpenRazer signal match", exc_info=True)
+        self._matches = []
+
+        loop = self._loop
+        self._loop = None
+        if loop is not None:
+            try:
+                loop.quit()
+            except Exception:
+                LOG.debug("failed to stop OpenRazer event loop", exc_info=True)
+
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+
+        bus = self._bus
+        self._bus = None
+        if bus is not None:
+            try:
+                bus.close()
+            except Exception:
+                LOG.debug("failed to close OpenRazer event bus", exc_info=True)
+
+    def running(self) -> bool:
+        thread = self._thread
+        return thread is not None and thread.is_alive()
 
 
 @dataclass(slots=True)
@@ -225,6 +329,10 @@ class RazerController:
         self._devices = devices
         LOG.info("reconnected to OpenRazer daemon, selected devices=%s", len(devices))
         return True
+
+    def refresh_devices(self) -> bool:
+        """Replace cached OpenRazer handles after a USB hotplug event."""
+        return self._refresh_manager_devices()
 
     def _maybe_refresh_manager_devices(self, min_interval_s: float = 3.0) -> bool:
         last_attempt = getattr(self, "_last_refresh_attempt_monotonic", 0.0)
