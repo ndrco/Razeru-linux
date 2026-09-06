@@ -334,6 +334,15 @@ class RazerController:
         """Replace cached OpenRazer handles after a USB hotplug event."""
         return self._refresh_manager_devices()
 
+    def daemon_device_count(self) -> int:
+        """Return the unfiltered device count currently reported by OpenRazer."""
+        dbus_devices = getattr(self._manager, "_dbus_devices", None)
+        get_devices = getattr(dbus_devices, "getDevices", None)
+        if get_devices is not None:
+            return len(get_devices())
+        # Keep this usable with alternative/fake DeviceManager implementations.
+        return len(self._manager.devices)
+
     def _maybe_refresh_manager_devices(self, min_interval_s: float = 3.0) -> bool:
         last_attempt = getattr(self, "_last_refresh_attempt_monotonic", 0.0)
         if (time.monotonic() - last_attempt) < min_interval_s:

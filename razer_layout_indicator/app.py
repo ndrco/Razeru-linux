@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 import logging
+import subprocess
 import time
 from pathlib import Path
 import threading
@@ -19,6 +20,12 @@ from .layout_backend import LayoutBackend
 from .razer import RazerController, RazerDeviceWatcher
 
 LOG = logging.getLogger(__name__)
+OPENRAZER_EMPTY_GRACE_S = 5.0
+OPENRAZER_RESTART_COOLDOWN_S = 30.0
+RAZER_DRIVER_PATHS = (
+    Path("/sys/bus/hid/drivers/razerkbd"),
+    Path("/sys/bus/hid/drivers/razermouse"),
+)
 
 
 class App:
@@ -41,6 +48,9 @@ class App:
         self._razer_device_events_lock = threading.Lock()
         self._razer_device_watcher = RazerDeviceWatcher()
         self._razer_device_watcher_active = False
+        self._openrazer_empty_since: Optional[float] = None
+        self._openrazer_last_restart: Optional[float] = None
+        self._openrazer_recovery_pending = False
 
         self._matrix_force_render = True
         self._had_keypress_points = False
@@ -252,6 +262,98 @@ class App:
             "OpenRazer device watcher stopped; switching to periodic device refresh"
         )
         return False
+
+    @staticmethod
+    def _razer_driver_devices_present(
+        driver_paths: Tuple[Path, ...] = RAZER_DRIVER_PATHS,
+    ) -> bool:
+        for driver_path in driver_paths:
+            try:
+                for entry in driver_path.iterdir():
+                    if entry.name != "module" and entry.is_dir():
+                        return True
+            except (FileNotFoundError, PermissionError, OSError):
+                continue
+        return False
+
+    @staticmethod
+    def _restart_openrazer_daemon() -> bool:
+        try:
+            result = subprocess.run(
+                [
+                    "systemctl",
+                    "--user",
+                    "restart",
+                    "openrazer-daemon.service",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+        except Exception:
+            LOG.exception("failed to restart openrazer-daemon.service")
+            return False
+
+        if result.returncode == 0:
+            LOG.warning("restarted openrazer-daemon.service after stalled hotplug")
+            return True
+        detail = (result.stderr or result.stdout).strip()
+        LOG.error(
+            "failed to restart openrazer-daemon.service: exit=%s%s",
+            result.returncode,
+            f": {detail}" if detail else "",
+        )
+        return False
+
+    def _check_openrazer_health(self, now_s: float) -> bool:
+        """Recover when kernel devices exist but OpenRazer's list stays empty."""
+        if not self._razer_driver_devices_present():
+            self._openrazer_empty_since = None
+            self._openrazer_recovery_pending = False
+            return False
+
+        try:
+            device_count = self.razer.daemon_device_count()
+        except Exception:
+            LOG.warning("unable to query OpenRazer device list", exc_info=True)
+            return False
+
+        if device_count > 0:
+            was_unhealthy = self._openrazer_empty_since is not None
+            self._openrazer_empty_since = None
+            if was_unhealthy or self._openrazer_recovery_pending:
+                LOG.info("OpenRazer device list recovered: devices=%s", device_count)
+                self._refresh_razer_devices(restart_input=True)
+            self._openrazer_recovery_pending = False
+            return False
+
+        if self._openrazer_empty_since is None:
+            self._openrazer_empty_since = now_s
+            LOG.warning(
+                "Razer kernel devices are present, but OpenRazer reports none; "
+                "waiting %.1fs before recovery",
+                OPENRAZER_EMPTY_GRACE_S,
+            )
+            return False
+
+        if (now_s - self._openrazer_empty_since) < OPENRAZER_EMPTY_GRACE_S:
+            return False
+        if (
+            self._openrazer_last_restart is not None
+            and (now_s - self._openrazer_last_restart)
+            < OPENRAZER_RESTART_COOLDOWN_S
+        ):
+            return False
+
+        self._openrazer_last_restart = now_s
+        self._openrazer_empty_since = now_s
+        restarted = self._restart_openrazer_daemon()
+        if restarted:
+            self._openrazer_recovery_pending = True
+            # Recreate the private D-Bus subscription against the new daemon.
+            self._start_razer_device_watcher()
+        return restarted
 
     def _layout_poll_interval_s(self) -> float:
         base = max(0.05, self.config.poll_interval)
@@ -503,11 +605,10 @@ class App:
                         next_reload_check = now_s + 1.0
 
                     if now_s >= next_device_check:
-                        if self._razer_device_events_running():
-                            next_device_check = now_s + 1.0
-                        else:
+                        if not self._razer_device_events_running():
                             self._refresh_razer_devices(restart_input=True)
-                            next_device_check = now_s + 3.0
+                        self._check_openrazer_health(now_s)
+                        next_device_check = now_s + 1.0
                 except Exception:
                     LOG.exception("iteration failed")
                     next_layout_check = now_s + 0.25

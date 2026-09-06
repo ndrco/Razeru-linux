@@ -33,6 +33,14 @@ class _FakeManager:
         self.devices = devices
 
 
+class _FakeDBusDevices:
+    def __init__(self, devices):
+        self._devices = devices
+
+    def getDevices(self):
+        return self._devices
+
+
 class _FakeMatrix:
     def __init__(self):
         self.reset_calls = 0
@@ -124,6 +132,12 @@ class RazerMouseSyncTests(unittest.TestCase):
 
         self.assertEqual(applied, 0)
         self.assertEqual(keyboard.fx.static_calls, [])
+
+    def test_daemon_device_count_uses_unfiltered_openrazer_list(self):
+        controller = self._new_controller([])
+        controller._manager._dbus_devices = _FakeDBusDevices(["K1", "M1"])
+
+        self.assertEqual(controller.daemon_device_count(), 2)
 
     def test_apply_matrix_frames_reconnects_after_total_failure(self):
         stale_info, stale_advanced = self._matrix_device("Keyboard", "OLD", fail_draw=True)

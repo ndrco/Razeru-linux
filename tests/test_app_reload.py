@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -141,6 +142,72 @@ class AppReloadTests(unittest.TestCase):
         app._apply_non_matrix_scene.assert_called_once()
         app._apply_mouse_sync.assert_called_once_with((0, 255, 0))
         self.assertTrue(app._matrix_force_render)
+
+    def test_detects_devices_bound_to_razer_kernel_drivers(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            keyboard_driver = root / "razerkbd"
+            mouse_driver = root / "razermouse"
+            keyboard_driver.mkdir()
+            mouse_driver.mkdir()
+
+            self.assertFalse(
+                App._razer_driver_devices_present((keyboard_driver, mouse_driver))
+            )
+            (keyboard_driver / "0003:1532:026B.0001").mkdir()
+            self.assertTrue(
+                App._razer_driver_devices_present((keyboard_driver, mouse_driver))
+            )
+
+    @patch("razer_layout_indicator.app.LayoutBackend")
+    @patch("razer_layout_indicator.app.RazerController")
+    def test_restarts_stalled_openrazer_after_grace_period(
+        self,
+        razer_cls_mock,
+        _layout_backend_cls_mock,
+    ):
+        cfg = self._cfg("old")
+        controller = razer_cls_mock.return_value
+        controller.daemon_device_count.return_value = 0
+        app = App(cfg, config_path=Path("/tmp/razeru-test-config.toml"))
+        app._razer_driver_devices_present = Mock(return_value=True)
+        app._restart_openrazer_daemon = Mock(return_value=True)
+        app._start_razer_device_watcher = Mock()
+        app._refresh_razer_devices = Mock()
+
+        self.assertFalse(app._check_openrazer_health(10.0))
+        self.assertFalse(app._check_openrazer_health(14.9))
+        self.assertTrue(app._check_openrazer_health(15.0))
+
+        app._restart_openrazer_daemon.assert_called_once_with()
+        app._start_razer_device_watcher.assert_called_once_with()
+        app._refresh_razer_devices.assert_not_called()
+
+        # The cooldown prevents a restart loop if OpenRazer is still empty.
+        self.assertFalse(app._check_openrazer_health(20.0))
+        app._restart_openrazer_daemon.assert_called_once_with()
+
+    @patch("razer_layout_indicator.app.LayoutBackend")
+    @patch("razer_layout_indicator.app.RazerController")
+    def test_refreshes_devices_when_openrazer_list_recovers(
+        self,
+        razer_cls_mock,
+        _layout_backend_cls_mock,
+    ):
+        cfg = self._cfg("old")
+        controller = razer_cls_mock.return_value
+        controller.daemon_device_count.return_value = 2
+        app = App(cfg, config_path=Path("/tmp/razeru-test-config.toml"))
+        app._razer_driver_devices_present = Mock(return_value=True)
+        app._refresh_razer_devices = Mock()
+        app._openrazer_empty_since = 10.0
+        app._openrazer_recovery_pending = True
+
+        self.assertFalse(app._check_openrazer_health(12.0))
+
+        app._refresh_razer_devices.assert_called_once_with(restart_input=True)
+        self.assertIsNone(app._openrazer_empty_since)
+        self.assertFalse(app._openrazer_recovery_pending)
 
     @patch("razer_layout_indicator.app.LayoutBackend")
     @patch("razer_layout_indicator.app.RazerController")
