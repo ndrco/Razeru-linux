@@ -76,6 +76,7 @@ def _short_label(key_name: str) -> str:
         "SYSRQ": "PRTSC",
         "SCRLK": "SCRLK",
         "SCROLLLOCK": "SCRLK",
+        "INSERT": "INS",
         "PAGEUP": "PGUP",
         "PAGEDOWN": "PGDN",
         "NPFORWARDSLASH": "KP/",

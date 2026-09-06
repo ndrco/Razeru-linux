@@ -2,10 +2,17 @@ from __future__ import annotations
 
 import unittest
 
-from razer_layout_indicator.keymap import keycode_to_matrix_pos, matrix_pos_to_label
+from razer_layout_indicator.keymap import (
+    _short_label,
+    keycode_to_matrix_pos,
+    matrix_pos_to_label,
+)
 
 
 class KeymapTests(unittest.TestCase):
+    def test_fallback_insert_label_matches_openrazer_label(self):
+        self.assertEqual(_short_label("KEY_INSERT"), "INS")
+
     def test_visual_labels_for_problematic_keys(self):
         labels = matrix_pos_to_label()
         self.assertEqual(labels.get((2, 13)), "\\")
