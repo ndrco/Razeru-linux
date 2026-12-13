@@ -16,6 +16,9 @@ class LayoutBackendError(RuntimeError):
 
 LOG = logging.getLogger(__name__)
 COMMAND_TIMEOUT_S = 1.5
+KDE_SERVICE = "org.kde.keyboard"
+KDE_PATH = "/Layouts"
+KDE_INTERFACE = "org.kde.KeyboardLayouts"
 
 
 @dataclass(slots=True)
@@ -37,9 +40,25 @@ class LayoutBackend:
     )
 
     def resolve(self) -> str:
-        mode = self.mode.lower()
-        if mode in {"gnome", "gsettings", "x11"}:
+        mode = self.mode.strip().lower()
+        if mode in {"gnome", "gsettings", "x11", "kde"}:
             return mode
+
+        desktops = {
+            name.strip().lower()
+            for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION")
+            for name in os.environ.get(key, "").split(":")
+            if name.strip()
+        }
+        if desktops & {"kde", "plasma", "plasmawayland", "plasmax11"}:
+            return "kde"
+        if os.environ.get("KDE_FULL_SESSION", "").lower() == "true":
+            return "kde"
+
+        # User services may start without the desktop environment variables.
+        # Only probe the session bus when the desktop is not identified.
+        if not desktops and self._kde_has_owner():
+            return "kde"
 
         session_type = os.environ.get("XDG_SESSION_TYPE", "").lower()
         if session_type == "x11" and shutil.which("xkblayout-state"):
@@ -48,6 +67,8 @@ class LayoutBackend:
 
     def current_layout(self) -> Optional[str]:
         mode = self.resolve()
+        if mode == "kde":
+            return self._current_layout_kde()
         if mode == "x11":
             layout = self._current_layout_x11()
             if layout:
@@ -62,6 +83,61 @@ class LayoutBackend:
             stderr=subprocess.DEVNULL,
             timeout=COMMAND_TIMEOUT_S,
         ).strip()
+
+    @staticmethod
+    def _prepare_kde_dbus() -> None:
+        # Import GI overrides on the calling thread before launching the
+        # monitor. OpenRazer also imports GLib during watcher startup;
+        # simultaneous first imports can expose a partially loaded module.
+        from gi.repository import GLib, GObject, Gio  # noqa: F401
+
+    @staticmethod
+    def _kde_has_owner() -> bool:
+        try:
+            from gi.repository import Gio, GLib
+
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            reply = bus.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                "org.freedesktop.DBus", "NameHasOwner",
+                GLib.Variant("(s)", (KDE_SERVICE,)),
+                GLib.VariantType.new("(b)"),
+                Gio.DBusCallFlags.NONE, int(COMMAND_TIMEOUT_S * 1000), None,
+            )
+            return bool(reply.unpack()[0])
+        except Exception:
+            return False
+
+    @staticmethod
+    def _kde_call(method: str, signature: str):
+        # Gio is already available through the system python3-gi dependency.
+        # Import lazily so other backends and headless tests do not require it.
+        from gi.repository import Gio, GLib
+
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        reply = bus.call_sync(
+            KDE_SERVICE, KDE_PATH, KDE_INTERFACE, method, None,
+            GLib.VariantType.new(signature),
+            Gio.DBusCallFlags.NO_AUTO_START, int(COMMAND_TIMEOUT_S * 1000), None,
+        )
+        return reply.unpack()[0]
+
+    def _current_layout_kde(self) -> str:
+        try:
+            index = self._kde_call("getLayout", "(u)")
+            layouts = self._kde_call("getLayoutsList", "(a(sss))")
+            if 0 <= index < len(layouts):
+                # KWin returns (shortName, displayName, longName).
+                # Only shortName is stable across locale/custom labels.
+                short_name = layouts[index][0].strip()
+                if short_name:
+                    return short_name
+        except Exception as exc:
+            raise LayoutBackendError(
+                "Unable to determine current layout via KDE D-Bus "
+                "(org.kde.keyboard /Layouts)"
+            ) from exc
+        raise LayoutBackendError("KDE returned an invalid layout index or empty short name")
 
     def _list_keys(self) -> set[str]:
         try:
@@ -169,7 +245,9 @@ class LayoutBackend:
         except Exception:
             LOG.exception("layout event callback failed")
 
-    def _layout_event_monitor_loop(self, proc: subprocess.Popen[str]) -> None:
+    def _layout_event_monitor_loop(
+        self, proc: subprocess.Popen[str], mode: str = "gnome"
+    ) -> None:
         stdout = proc.stdout
         if stdout is None:
             return
@@ -179,8 +257,18 @@ class LayoutBackend:
                     break
                 if not line.strip():
                     continue
+                if mode == "kde" and not (
+                    f"{KDE_INTERFACE}.layoutChanged " in line
+                    or f"{KDE_INTERFACE}.layoutListChanged " in line
+                    or f"{KDE_SERVICE} is owned by " in line
+                ):
+                    continue
                 try:
-                    layout = self._current_layout_gnome()
+                    layout = (
+                        self._current_layout_kde()
+                        if mode == "kde"
+                        else self._current_layout_gnome()
+                    )
                 except Exception:
                     LOG.exception("failed to read layout from event watcher")
                     continue
@@ -198,19 +286,31 @@ class LayoutBackend:
     def start_layout_events(self, callback: Callable[[str], None]) -> bool:
         self.stop_layout_events()
         mode = self.resolve()
-        if mode not in {"gnome", "gsettings"}:
+        if mode == "kde":
+            command = [
+                "gdbus", "monitor", "--session", "--dest", KDE_SERVICE,
+                "--object-path", KDE_PATH,
+            ]
+        elif mode in {"gnome", "gsettings"}:
+            command = [
+                "gsettings", "monitor", "org.gnome.desktop.input-sources",
+                "mru-sources",
+            ]
+        else:
             return False
-        if shutil.which("gsettings") is None:
+        if shutil.which(command[0]) is None:
             return False
+
+        if mode == "kde":
+            try:
+                self._prepare_kde_dbus()
+            except Exception:
+                LOG.exception("failed to initialize KDE D-Bus; falling back to polling")
+                return False
 
         try:
             proc = subprocess.Popen(
-                [
-                    "gsettings",
-                    "monitor",
-                    "org.gnome.desktop.input-sources",
-                    "mru-sources",
-                ],
+                command,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -232,7 +332,7 @@ class LayoutBackend:
         self._layout_event_proc = proc
         thread = threading.Thread(
             target=self._layout_event_monitor_loop,
-            args=(proc,),
+            args=(proc, mode),
             name="layout-event-monitor",
             daemon=True,
         )
