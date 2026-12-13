@@ -391,6 +391,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._attach_labeled(grid, 0, "Layout Poll Interval", self.poll_spin)
 
         self.backend_entry = Gtk.Entry()
+        self.backend_entry.set_tooltip_text("auto, kde, gnome, gsettings, x11")
         self._attach_labeled(grid, 1, "Layout Backend", self.backend_entry)
 
         self.device_regex_entry = Gtk.Entry()

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .app import App
 from .config import DEFAULT_CONFIG_PATH, load_config
+from .layout_backend import LayoutBackend
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,6 +51,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"OK\t{args.config}")
         return 0
 
+    # Layout diagnostics should also work without a connected Razer device.
+    if args.print_layout:
+        try:
+            backend = LayoutBackend(config.backend)
+            layout = backend.current_layout()
+            if not layout:
+                raise RuntimeError("Current layout could not be determined")
+            print(layout)
+            return 0
+        except Exception as exc:
+            print(f"Layout error: {exc}", file=sys.stderr)
+            return 3
+
     try:
         app = App(config, config_path=args.config)
     except Exception as exc:
@@ -77,10 +91,6 @@ def main(argv: list[str] | None = None) -> int:
                 f"\treactive={int(cap.supports_reactive)}"
                 f"\tripple={int(cap.supports_ripple)}"
             )
-        return 0
-
-    if args.print_layout:
-        print(app.print_layout())
         return 0
 
     if args.once:

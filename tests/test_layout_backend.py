@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock, patch
 
-from razer_layout_indicator.layout_backend import LayoutBackend
+from razer_layout_indicator.layout_backend import LayoutBackend, LayoutBackendError
 
 
 class _FakeStdout:
@@ -138,6 +138,93 @@ class LayoutBackendTests(unittest.TestCase):
         self.assertEqual(proc.wait_calls, 1)
         self.assertIsNone(backend._layout_event_proc)
         self.assertIsNone(backend._layout_event_thread)
+
+
+class KdeLayoutBackendTests(unittest.TestCase):
+    def test_auto_selects_kde_on_wayland_and_x11(self):
+        for session in ("wayland", "x11"):
+            with self.subTest(session=session), patch.dict(
+                "os.environ", {"XDG_CURRENT_DESKTOP": "KDE", "XDG_SESSION_TYPE": session},
+                clear=True,
+            ), patch("razer_layout_indicator.layout_backend.shutil.which", return_value="/usr/bin/xkblayout-state"):
+                self.assertEqual(LayoutBackend().resolve(), "kde")
+
+    def test_auto_selects_plasma_session_name(self):
+        with patch.dict("os.environ", {"DESKTOP_SESSION": "plasmawayland"}, clear=True):
+            self.assertEqual(LayoutBackend().resolve(), "kde")
+
+    def test_auto_uses_dbus_when_desktop_environment_missing(self):
+        with patch.dict("os.environ", {}, clear=True), patch.object(
+            LayoutBackend, "_kde_has_owner", return_value=True
+        ):
+            self.assertEqual(LayoutBackend().resolve(), "kde")
+
+    def test_explicit_gnome_overrides_kde(self):
+        with patch.dict("os.environ", {"XDG_CURRENT_DESKTOP": "KDE"}, clear=True):
+            self.assertEqual(LayoutBackend(mode="gnome").resolve(), "gnome")
+
+    def test_auto_keeps_gnome_on_wayland(self):
+        with patch.dict("os.environ", {
+            "XDG_CURRENT_DESKTOP": "ubuntu:GNOME", "XDG_SESSION_TYPE": "wayland"
+        }, clear=True):
+            self.assertEqual(LayoutBackend().resolve(), "gnome")
+
+    def test_current_layout_uses_short_name_not_display_label(self):
+        layouts = [("ru", "My Russian", "Russian"), ("us", "EN", "English (US)")]
+        with patch.object(LayoutBackend, "_kde_call", side_effect=[1, layouts]) as call:
+            self.assertEqual(LayoutBackend(mode="kde").current_layout(), "us")
+            self.assertEqual(call.call_args_list[0].args, ("getLayout", "(u)"))
+            self.assertEqual(call.call_args_list[1].args, ("getLayoutsList", "(a(sss))"))
+
+    def test_invalid_layout_index_or_empty_name(self):
+        for index, layouts in ((2, [("us", "", "English")]), (0, [("", "EN", "English")])):
+            with self.subTest(index=index, layouts=layouts), patch.object(
+                LayoutBackend, "_kde_call", side_effect=[index, layouts]
+            ):
+                with self.assertRaises(LayoutBackendError):
+                    LayoutBackend(mode="kde").current_layout()
+
+    def test_dbus_failure_does_not_read_gnome(self):
+        with patch.object(LayoutBackend, "_kde_call", side_effect=OSError("no bus")), patch.object(
+            LayoutBackend, "_current_layout_gnome"
+        ) as gnome:
+            with self.assertRaisesRegex(LayoutBackendError, "KDE D-Bus"):
+                LayoutBackend(mode="kde").current_layout()
+            gnome.assert_not_called()
+
+    def test_kde_monitor_filters_signals_and_deduplicates(self):
+        backend = LayoutBackend(mode="kde")
+        received = []
+        backend._layout_event_callback = received.append
+        proc = _FakeProc(lines=[
+            "Monitoring signals on object /Layouts owned by org.kde.keyboard\n",
+            "The name org.kde.keyboard is owned by :1.2\n",
+            "/Layouts: org.kde.KeyboardLayouts.layoutChanged (uint32 1,)\n",
+            "/Layouts: org.kde.KeyboardLayouts.layoutListChanged ()\n",
+            "/Layouts: org.example.Unrelated ()\n",
+        ])
+        with patch.object(LayoutBackend, "_current_layout_kde", side_effect=["us", "ru", "ru"]) as read:
+            backend._layout_event_monitor_loop(proc, "kde")
+        self.assertEqual(received, ["us", "ru"])
+        self.assertEqual(read.call_count, 3)
+
+    def test_kde_monitor_command_and_cleanup(self):
+        backend = LayoutBackend(mode="kde")
+        proc = _FakeProc()
+        with patch("razer_layout_indicator.layout_backend.shutil.which", return_value="/usr/bin/gdbus"), patch(
+            "razer_layout_indicator.layout_backend.subprocess.Popen", return_value=proc
+        ) as popen, patch.object(LayoutBackend, "_layout_event_monitor_loop"):
+            self.assertTrue(backend.start_layout_events(lambda _: None))
+            self.assertEqual(popen.call_args.args[0], [
+                "gdbus", "monitor", "--session", "--dest", "org.kde.keyboard",
+                "--object-path", "/Layouts"
+            ])
+            backend.stop_layout_events()
+        self.assertTrue(proc.terminated)
+
+    def test_missing_gdbus_falls_back_to_polling(self):
+        with patch("razer_layout_indicator.layout_backend.shutil.which", return_value=None):
+            self.assertFalse(LayoutBackend(mode="kde").start_layout_events(lambda _: None))
 
 
 if __name__ == "__main__":

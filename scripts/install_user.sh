@@ -16,6 +16,7 @@ sudo apt install -y \
   python3-venv \
   python3-pip \
   python3-gi \
+  libglib2.0-bin \
   gir1.2-gtk-4.0 \
   python3-evdev
 

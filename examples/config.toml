@@ -1,8 +1,9 @@
 config_version = 2
-# GNOME event watcher handles layout switches immediately.
+# GNOME and KDE Plasma event watchers handle layout switches immediately.
 # poll_interval is a fallback health-check interval.
 # When watcher is active, daemon polls at max(1.0, poll_interval).
 poll_interval = 0.35
+# auto, kde, gnome, gsettings, x11
 backend = "auto"
 device_name_regex = "(?i)Huntsman"
 
