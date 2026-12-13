@@ -85,6 +85,13 @@ class LayoutBackend:
         ).strip()
 
     @staticmethod
+    def _prepare_kde_dbus() -> None:
+        # Import GI overrides on the calling thread before launching the
+        # monitor. OpenRazer also imports GLib during watcher startup;
+        # simultaneous first imports can expose a partially loaded module.
+        from gi.repository import GLib, GObject, Gio  # noqa: F401
+
+    @staticmethod
     def _kde_has_owner() -> bool:
         try:
             from gi.repository import Gio, GLib
@@ -293,6 +300,13 @@ class LayoutBackend:
             return False
         if shutil.which(command[0]) is None:
             return False
+
+        if mode == "kde":
+            try:
+                self._prepare_kde_dbus()
+            except Exception:
+                LOG.exception("failed to initialize KDE D-Bus; falling back to polling")
+                return False
 
         try:
             proc = subprocess.Popen(

@@ -213,7 +213,10 @@ class KdeLayoutBackendTests(unittest.TestCase):
         proc = _FakeProc()
         with patch("razer_layout_indicator.layout_backend.shutil.which", return_value="/usr/bin/gdbus"), patch(
             "razer_layout_indicator.layout_backend.subprocess.Popen", return_value=proc
-        ) as popen, patch.object(LayoutBackend, "_layout_event_monitor_loop"):
+        ) as popen, patch.object(LayoutBackend, "_layout_event_monitor_loop"), patch.object(
+            LayoutBackend, "_prepare_kde_dbus"
+        ) as prepare:
+            popen.side_effect = lambda *a, **kw: (prepare.assert_called_once(), proc)[1]
             self.assertTrue(backend.start_layout_events(lambda _: None))
             self.assertEqual(popen.call_args.args[0], [
                 "gdbus", "monitor", "--session", "--dest", "org.kde.keyboard",
@@ -221,6 +224,14 @@ class KdeLayoutBackendTests(unittest.TestCase):
             ])
             backend.stop_layout_events()
         self.assertTrue(proc.terminated)
+
+    def test_kde_initialization_failure_does_not_start_monitor(self):
+        backend = LayoutBackend(mode="kde")
+        with patch("razer_layout_indicator.layout_backend.shutil.which", return_value="/usr/bin/gdbus"), patch.object(
+            LayoutBackend, "_prepare_kde_dbus", side_effect=AttributeError("Idle")
+        ), patch("razer_layout_indicator.layout_backend.subprocess.Popen") as popen:
+            self.assertFalse(backend.start_layout_events(lambda _: None))
+            popen.assert_not_called()
 
     def test_missing_gdbus_falls_back_to_polling(self):
         with patch("razer_layout_indicator.layout_backend.shutil.which", return_value=None):
