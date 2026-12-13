@@ -2,6 +2,12 @@
 
 A Linux user-space daemon that tracks the current keyboard layout and controls Razer lighting through OpenRazer.
 
+## Supported desktops
+
+- GNOME: existing gsettings backend.
+- KDE Plasma 6: native session D-Bus backend, verified on Kubuntu with Python 3.14 and a Huntsman V2 Tenkeyless.
+- X11: existing optional xkblayout-state backend.
+
 ## Features
 
 - Layout-based scenes (`static`, `gradient_shift`, `breath`, `wave_sweep`)
@@ -97,8 +103,44 @@ legacy Plasma D-Bus APIs with different signatures are not supported.
 
 ### Note About `evdev` Keypress Effects
 
-If keypress effects are enabled, the process needs access to `/dev/input/event*`.
-Usually this means running as a user in the `input` group.
+Keypress overlays require both `[input] enabled = true` and
+`[keypress] enabled = true`, with `[engine] disable_effects = false`.
+
+For example, to monitor only a Razer Huntsman keyboard:
+
+```toml
+[input]
+enabled = true
+backend = "evdev"
+grab = false
+devices = ["(?i)Huntsman"]
+
+[keypress]
+enabled = true
+effect = "reactive"
+blend_mode = "replace"
+color = [255, 255, 255]
+duration_ms = 450
+radius = 8.0
+```
+
+These settings correspond to General → Enable Input Backend and Key Press
+→ Enabled in the GUI.
+
+The process needs access to the relevant `/dev/input/event*` devices.
+Check permissions and group membership first:
+
+```bash
+id
+ls -l /dev/input/event*
+journalctl --user -u razeru-linux -b --no-pager
+```
+
+OpenRazer udev rules may already grant access through the `plugdev` group.
+This was verified on Kubuntu with a Razer Huntsman V2 Tenkeyless. Do not add
+the user to the `input` group unnecessarily: it can grant broad access to raw
+input events from other keyboards. Keep `grab = false` for normal desktop use.
+A successful start logs `keypress input backend started: evdev devices=N`.
 
 ## systemd --user
 
