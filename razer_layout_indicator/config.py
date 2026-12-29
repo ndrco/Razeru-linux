@@ -5,11 +5,12 @@ from pathlib import Path
 import tomllib
 from typing import Dict, List, Optional, Tuple
 
+from . import RESOURCE_ROOT
 from .keymap import parse_fixed_key_id
 
 Color = Tuple[int, int, int]
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "razeru-linux" / "config.toml"
-DEFAULT_CONFIG_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "examples" / "config.toml"
+DEFAULT_CONFIG_TEMPLATE_PATH = RESOURCE_ROOT / "examples" / "config.toml"
 
 
 @dataclass(slots=True)
@@ -19,6 +20,37 @@ class SceneConfig:
     secondary: Optional[Color] = None
     speed: float = 0.35
     direction: str = "left_to_right"
+
+
+@dataclass(frozen=True, slots=True)
+class KeychronTimers:
+    backlight_s: int
+    sleep_s: int
+
+    def validate_for_write(self) -> None:
+        # Keychron accepts a shorter saved sleep time on boot than on SET.
+        if type(self.backlight_s) is not int or not 5 <= self.backlight_s <= 65534:
+            raise ValueError("Гашение подсветки должно быть от 5 до 65 534 секунд")
+        if type(self.sleep_s) is not int or not 60 <= self.sleep_s <= 65535:
+            raise ValueError("Для записи выбери сон от 60 до 65 535 секунд или отключи запись таймаутов")
+        if self.backlight_s >= self.sleep_s:
+            raise ValueError("Подсветка должна гаснуть раньше перехода клавиатуры в сон")
+
+
+@dataclass(slots=True)
+class DevicesConfig:
+    openrazer: bool = True
+    keychron_usb: bool = False
+    keychron_direct: bool = False
+    keychron_layout: str = "ru"
+    keychron_profile: bool = False
+    keychron_primary: str = "us"
+    keychron_alternate: str = "ru"
+    keychron_timers: KeychronTimers | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.openrazer or self.keychron_usb or self.keychron_direct
 
 
 @dataclass(slots=True)
@@ -74,6 +106,7 @@ class AppConfig:
         }
     )
     fixed_keys: Dict[Tuple[int, int], Color] = field(default_factory=dict)
+    devices: DevicesConfig = field(default_factory=DevicesConfig)
 
 
 def _default_config_text() -> str:
@@ -173,6 +206,32 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> AppConfig:
     regex = data.get("device_name_regex", cfg.device_name_regex)
     cfg.device_name_regex = str(regex) if regex not in (None, "") else None
 
+    devices = data.get("devices", {})
+    if not isinstance(devices, dict):
+        raise ValueError("[devices] must be a table")
+    for key in ("openrazer", "keychron_usb", "keychron_direct", "keychron_profile"):
+        if key in devices:
+            if not isinstance(devices[key], bool):
+                raise ValueError(f"devices.{key} must be true or false")
+            setattr(cfg.devices, key, devices[key])
+    if cfg.devices.keychron_direct and cfg.devices.keychron_usb:
+        raise ValueError("Choose either Keychron USB VIA or direct Scroll Lock")
+    if cfg.devices.keychron_profile and cfg.devices.keychron_usb:
+        raise ValueError("Choose either on-board profiles or stock Keychron USB VIA")
+    if "keychron_bt_backlight_s" in devices or "keychron_bt_sleep_s" in devices:
+        if cfg.devices.keychron_usb:
+            raise ValueError("Таймауты Bluetooth требуют режима Razeru v2")
+        if not {"keychron_bt_backlight_s", "keychron_bt_sleep_s"} <= devices.keys():
+            raise ValueError("Укажи оба таймаута Bluetooth в секундах")
+        timers = KeychronTimers(devices["keychron_bt_backlight_s"], devices["keychron_bt_sleep_s"])
+        timers.validate_for_write()
+        cfg.devices.keychron_timers = timers
+    for key in ("keychron_layout", "keychron_primary", "keychron_alternate"):
+        layout = devices.get(key, getattr(cfg.devices, key))
+        if not isinstance(layout, str) or not layout.strip():
+            raise ValueError(f"devices.{key} must be a layout name")
+        setattr(cfg.devices, key, layout.strip())
+
     engine = data.get("engine", {})
     if isinstance(engine, dict):
         cfg.engine.tick_ms = int(engine.get("tick_ms", cfg.engine.tick_ms))
@@ -252,6 +311,21 @@ def render_config_toml(cfg: AppConfig) -> str:
         lines.append(f"device_name_regex = {_toml_quote(cfg.device_name_regex)}")
     else:
         lines.append("device_name_regex = \"\"")
+    lines.append("")
+
+    lines.append("[devices]")
+    lines.append(f"openrazer = {_bool_text(cfg.devices.openrazer)}")
+    lines.append(f"keychron_usb = {_bool_text(cfg.devices.keychron_usb)}")
+    lines.append(f"keychron_direct = {_bool_text(cfg.devices.keychron_direct)}")
+    lines.append(f"keychron_layout = {_toml_quote(cfg.devices.keychron_layout)}")
+    lines.append(f"keychron_profile = {_bool_text(cfg.devices.keychron_profile)}")
+    lines.append(f"keychron_primary = {_toml_quote(cfg.devices.keychron_primary)}")
+    lines.append(f"keychron_alternate = {_toml_quote(cfg.devices.keychron_alternate)}")
+    timers = cfg.devices.keychron_timers
+    if timers is not None:
+        timers.validate_for_write()
+        lines.append(f"keychron_bt_backlight_s = {timers.backlight_s}")
+        lines.append(f"keychron_bt_sleep_s = {timers.sleep_s}")
     lines.append("")
 
     lines.append("[engine]")

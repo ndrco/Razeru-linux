@@ -6,7 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 import threading
-from typing import Deque, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Deque, Dict, List, Optional, Tuple
 
 from .config import AppConfig, SceneConfig, load_config
 from .effects import (
@@ -16,8 +16,12 @@ from .effects import (
     render_scene_frame,
 )
 from .input_backend import EvdevInputBackend, InputBackendError
+from .keychron import KeychronController
+from .keychron_usb import ViaController
 from .layout_backend import LayoutBackend
-from .razer import RazerController, RazerDeviceWatcher
+
+if TYPE_CHECKING:
+    from .razer import RazerController, RazerDeviceWatcher
 
 LOG = logging.getLogger(__name__)
 OPENRAZER_EMPTY_GRACE_S = 5.0
@@ -33,7 +37,9 @@ class App:
         self.config = config
         self.config_path = config_path
         self.backend = LayoutBackend(config.backend)
-        self.razer = RazerController(config.device_name_regex)
+        self.razer = self._build_razer(config)
+        self.keychron = self._build_keychron(config)
+        self.via = ViaController() if config.devices.keychron_usb else None
         self._mouse_razer: Optional[RazerController] = None
         self._last_layout: Optional[str] = None
         self._layout_since_monotonic: float = time.monotonic()
@@ -43,10 +49,11 @@ class App:
         self._input_backend: Optional[EvdevInputBackend] = None
         self._layout_events: Deque[str] = deque()
         self._layout_events_lock = threading.Lock()
+        self._wake = threading.Event()
         self._layout_event_watcher_active = False
         self._razer_device_events: Deque[str] = deque()
         self._razer_device_events_lock = threading.Lock()
-        self._razer_device_watcher = RazerDeviceWatcher()
+        self._razer_device_watcher: Optional[RazerDeviceWatcher] = None
         self._razer_device_watcher_active = False
         self._openrazer_empty_since: Optional[float] = None
         self._openrazer_last_restart: Optional[float] = None
@@ -67,9 +74,25 @@ class App:
             return None
 
     @staticmethod
+    def _build_razer(cfg: AppConfig) -> Optional[RazerController]:
+        if not cfg.devices.openrazer:
+            return None
+        from .razer import RazerController
+
+        return RazerController(cfg.device_name_regex)
+
+    @staticmethod
+    def _build_keychron(cfg: AppConfig) -> Optional[KeychronController]:
+        if not cfg.devices.keychron_direct:
+            return None
+        return KeychronController(cfg.devices.keychron_layout)
+
+    @staticmethod
     def _build_mouse_controller(cfg: AppConfig) -> tuple[Optional[RazerController], bool]:
-        if not cfg.engine.sync_mouse:
+        if not cfg.devices.openrazer or not cfg.engine.sync_mouse:
             return None, False
+        from .razer import RazerController
+
         try:
             # Mouse sync should not depend on keyboard regex filter.
             return RazerController(None), False
@@ -141,6 +164,7 @@ class App:
             if self._layout_events and self._layout_events[-1] == layout:
                 return
             self._layout_events.append(layout)
+        self._wake.set()
 
     def _drain_layout_events(self) -> List[str]:
         with self._layout_events_lock:
@@ -188,8 +212,15 @@ class App:
     def _razer_device_event_callback(self, event: str) -> None:
         with self._razer_device_events_lock:
             self._razer_device_events.append(event)
+        self._wake.set()
 
     def _start_razer_device_watcher(self) -> None:
+        if self.razer is None:
+            return
+        from .razer import RazerDeviceWatcher
+
+        if self._razer_device_watcher is None:
+            self._razer_device_watcher = RazerDeviceWatcher()
         self._razer_device_watcher_active = False
         try:
             self._razer_device_watcher_active = self._razer_device_watcher.start(
@@ -208,9 +239,11 @@ class App:
     def _stop_razer_device_watcher(self) -> None:
         self._razer_device_watcher_active = False
         try:
-            self._razer_device_watcher.stop()
+            if self._razer_device_watcher is not None:
+                self._razer_device_watcher.stop()
         except Exception:
             LOG.exception("failed to stop OpenRazer device watcher")
+        self._razer_device_watcher = None
         with self._razer_device_events_lock:
             self._razer_device_events.clear()
 
@@ -221,6 +254,8 @@ class App:
         return events
 
     def _refresh_razer_devices(self, restart_input: bool = False) -> bool:
+        if self.razer is None:
+            return False
         refreshed = False
         try:
             refreshed = self.razer.refresh_devices()
@@ -253,7 +288,7 @@ class App:
         return self._refresh_razer_devices(restart_input="added" in events)
 
     def _razer_device_events_running(self) -> bool:
-        if not self._razer_device_watcher_active:
+        if not self._razer_device_watcher_active or self._razer_device_watcher is None:
             return False
         if self._razer_device_watcher.running():
             return True
@@ -308,7 +343,7 @@ class App:
 
     def _check_openrazer_health(self, now_s: float) -> bool:
         """Recover when kernel devices exist but OpenRazer's list stays empty."""
-        if not self._razer_driver_devices_present():
+        if self.razer is None or not self._razer_driver_devices_present():
             self._openrazer_empty_since = None
             self._openrazer_recovery_pending = False
             return False
@@ -367,7 +402,8 @@ class App:
     def _start_input_backend_if_needed(self) -> None:
         self._stop_input_backend()
         if (
-            not self.config.input.enabled
+            self.razer is None
+            or not self.config.input.enabled
             or not self.config.keypress.enabled
             or self.config.engine.disable_effects
         ):
@@ -427,6 +463,8 @@ class App:
         return frame
 
     def _apply_non_matrix_scene(self, scene: SceneConfig) -> int:
+        if self.razer is None:
+            return 0
         try:
             return self.razer.apply_non_matrix_scene(
                 effect=scene.effect,
@@ -437,24 +475,34 @@ class App:
             LOG.exception("failed to apply non-matrix scene")
             return 0
 
-    def _activate_layout(self, layout: str, now_s: float) -> None:
+    def _apply_keychron(self, layout: str) -> int:
+        if self.via:
+            return self.via.apply(self._get_scene_for_layout(layout).primary)
+        if self.keychron:
+            return self.keychron.apply(layout)
+        return 0
+
+    def _activate_layout(self, layout: str, now_s: float) -> int:
         self._last_layout = layout
         self._layout_since_monotonic = now_s
+        keychron = self._apply_keychron(layout)
         scene = self._effective_scene(self._get_scene_for_layout(layout))
         non_matrix = self._apply_non_matrix_scene(scene)
         mouse_synced = self._apply_mouse_sync(scene.primary)
         self._matrix_force_render = True
         LOG.info(
-            "layout=%s scene=%s primary=%s non_matrix_devices=%s mouse_synced=%s",
+            "layout=%s scene=%s primary=%s non_matrix_devices=%s mouse_synced=%s keychron=%s",
             layout,
             scene.effect,
             scene.primary,
             non_matrix,
             mouse_synced,
+            keychron,
         )
+        return keychron
 
     def _render_matrix_tick(self, now_s: float) -> int:
-        if not self.razer.has_matrix_devices or not self._last_layout:
+        if self.razer is None or not self.razer.has_matrix_devices or not self._last_layout:
             return 0
 
         scene = self._effective_scene(self._get_scene_for_layout(self._last_layout))
@@ -498,48 +546,67 @@ class App:
         new_cfg = load_config(self.config_path)
         old_cfg = self.config
         backend_changed = old_cfg.backend != new_cfg.backend
-        old_backend = self.backend
 
         new_backend = self.backend
         if backend_changed:
             new_backend = LayoutBackend(new_cfg.backend)
 
-        new_razer = self.razer
-        if old_cfg.device_name_regex != new_cfg.device_name_regex:
-            new_razer = RazerController(new_cfg.device_name_regex)
+        razer_toggled = old_cfg.devices.openrazer != new_cfg.devices.openrazer
+        refresh_razer = razer_toggled or old_cfg.device_name_regex != new_cfg.device_name_regex
+        new_razer = self._build_razer(new_cfg) if refresh_razer else self.razer
+        new_keychron = self.keychron
+        if old_cfg.devices.keychron_direct != new_cfg.devices.keychron_direct:
+            new_keychron = self._build_keychron(new_cfg)
+        new_via = self.via
+        if old_cfg.devices.keychron_usb != new_cfg.devices.keychron_usb:
+            new_via = ViaController() if new_cfg.devices.keychron_usb else None
 
         refresh_mouse = (
             old_cfg.engine.sync_mouse != new_cfg.engine.sync_mouse
-            or old_cfg.device_name_regex != new_cfg.device_name_regex
+            or refresh_razer
         )
         new_mouse_razer = self._mouse_razer
         new_mouse_warned = self._mouse_sync_no_device_warned
         if refresh_mouse:
             new_mouse_razer, new_mouse_warned = self._build_mouse_controller(new_cfg)
 
-        if backend_changed:
-            try:
-                old_backend.stop_layout_events()
-            except Exception:
-                LOG.exception("failed to stop layout watcher on previous backend")
+        watch_changed = backend_changed or old_cfg.devices.active != new_cfg.devices.active
+        if watch_changed:
+            self._stop_layout_event_watcher()
+            self._last_layout = None
+        if razer_toggled:
+            self._stop_razer_device_watcher()
+            self._openrazer_empty_since = self._openrazer_last_restart = None
+            self._openrazer_recovery_pending = False
+        if self.keychron and not new_keychron:
+            self.keychron.restore()
+        if self.via and not new_via:
+            self.via.restore()
 
         # Commit atomically only after all critical components are ready.
         self.config = new_cfg
         self.backend = new_backend
         self.razer = new_razer
+        self.keychron = new_keychron
+        self.via = new_via
+        if self.keychron:
+            self.keychron.alternate_layout = new_cfg.devices.keychron_layout
         if refresh_mouse:
             self._mouse_razer = new_mouse_razer
             self._mouse_sync_no_device_warned = new_mouse_warned
         self._last_config_mtime_ns = mtime_ns
 
-        if backend_changed:
+        if watch_changed and new_cfg.devices.active:
             self._start_layout_event_watcher()
+        if razer_toggled and self.razer is not None:
+            self._start_razer_device_watcher()
 
         self._start_input_backend_if_needed()
         self._matrix_force_render = True
         self._prune_keypress_points(now_s)
 
         if self._last_layout:
+            self._apply_keychron(self._last_layout)
             scene = self._effective_scene(self._get_scene_for_layout(self._last_layout))
             self._apply_non_matrix_scene(scene)
             self._apply_mouse_sync(scene.primary)
@@ -547,16 +614,22 @@ class App:
         LOG.info("configuration reloaded: %s", self.config_path)
 
     def apply_layout_once(self) -> str:
+        if not self.config.devices.active:
+            raise RuntimeError("No daemon outputs enabled. Use --check-keychron for XKB.")
         layout = self.backend.current_layout()
         if not layout:
             raise RuntimeError("Current layout could not be determined")
 
         now_s = time.monotonic()
-        self._activate_layout(layout, now_s)
+        keychron = self._activate_layout(layout, now_s)
         scene = self._effective_scene(self._get_scene_for_layout(layout))
-        matrix = self.razer.apply_matrix_frames(
-            lambda rows, cols: self._build_frame(scene, rows, cols, now_s)
-        )
+        matrix = 0
+        if self.razer is not None:
+            matrix = self.razer.apply_matrix_frames(
+                lambda rows, cols: self._build_frame(scene, rows, cols, now_s)
+            )
+        if (self.keychron or self.via) and not keychron:
+            raise RuntimeError("Keychron unavailable. Check connection and device permissions.")
         LOG.info(
             "layout=%s scene=%s matrix_devices=%s",
             layout,
@@ -573,8 +646,10 @@ class App:
 
     def loop_forever(self) -> None:
         self._start_input_backend_if_needed()
-        self._start_layout_event_watcher()
-        self._start_razer_device_watcher()
+        if self.config.devices.active:
+            self._start_layout_event_watcher()
+        if self.razer is not None:
+            self._start_razer_device_watcher()
         next_layout_check = 0.0
         next_render = 0.0
         next_reload_check = 0.0
@@ -584,8 +659,23 @@ class App:
             while True:
                 now_s = time.monotonic()
                 try:
+                    if now_s >= next_reload_check:
+                        next_reload_check = now_s + 1.0
+                        try:
+                            self._maybe_reload_config(now_s)
+                        except Exception:
+                            LOG.exception("configuration reload failed, keeping previous outputs")
+                    if not self.config.devices.active:
+                        # Native XKB signalling needs no layout or device polling.
+                        if not self.config.engine.reload_on_change:
+                            return
+                        self._wake.wait(1.0)
+                        self._wake.clear()
+                        continue
+
                     self._consume_layout_events(now_s)
-                    self._consume_razer_device_events()
+                    if self.razer is not None:
+                        self._consume_razer_device_events()
 
                     if now_s >= next_layout_check:
                         layout = self.backend.current_layout()
@@ -593,21 +683,20 @@ class App:
                             self._activate_layout(layout, now_s)
                         next_layout_check = now_s + self._layout_poll_interval_s()
 
-                    self._prune_keypress_points(now_s)
-
-                    if now_s >= next_render:
+                    if self.razer is not None and now_s >= next_render:
+                        self._prune_keypress_points(now_s)
                         self._render_matrix_tick(now_s)
                         tick_s = max(0.010, self.config.engine.tick_ms / 1000.0)
                         next_render = now_s + tick_s
 
-                    if now_s >= next_reload_check:
-                        self._maybe_reload_config(now_s)
-                        next_reload_check = now_s + 1.0
-
                     if now_s >= next_device_check:
-                        if not self._razer_device_events_running():
-                            self._refresh_razer_devices(restart_input=True)
-                        self._check_openrazer_health(now_s)
+                        if self.razer is not None:
+                            if not self._razer_device_events_running():
+                                self._refresh_razer_devices(restart_input=True)
+                            self._check_openrazer_health(now_s)
+                        if (self.keychron or self.via) and self._last_layout:
+                            # Reconnects and desktop LED updates can reset the bit.
+                            self._apply_keychron(self._last_layout)
                         next_device_check = now_s + 1.0
                 except Exception:
                     LOG.exception("iteration failed")
@@ -618,13 +707,18 @@ class App:
 
                 sleep_until = min(
                     next_layout_check,
-                    next_render,
+                    next_render if self.razer is not None else float("inf"),
                     next_reload_check,
                     next_device_check,
                 )
                 sleep_for = max(0.005, sleep_until - time.monotonic())
-                time.sleep(sleep_for)
+                self._wake.wait(sleep_for)
+                self._wake.clear()
         finally:
+            if self.via:
+                self.via.restore()
+            if self.keychron:
+                self.keychron.restore()
             self._stop_razer_device_watcher()
             self._stop_layout_event_watcher()
             self._stop_input_backend()

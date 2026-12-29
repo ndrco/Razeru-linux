@@ -1,0 +1,4 @@
+include CHANGELOG.md
+include scripts/install_user.sh
+recursive-include firmware/keychron-k1-v6 README.md COPYING *.c *.h *.inc *.mk
+include tests/firmware/k1_sim.c

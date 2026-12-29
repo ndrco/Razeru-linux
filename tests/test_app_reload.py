@@ -19,7 +19,7 @@ class AppReloadTests(unittest.TestCase):
         return cfg
 
     @patch("razer_layout_indicator.app.LayoutBackend")
-    @patch("razer_layout_indicator.app.RazerController")
+    @patch("razer_layout_indicator.razer.RazerController")
     @patch("razer_layout_indicator.app.load_config")
     def test_reload_is_transactional_on_controller_error(
         self,
@@ -47,7 +47,7 @@ class AppReloadTests(unittest.TestCase):
         self.assertEqual(app._last_config_mtime_ns, 1)
 
     @patch("razer_layout_indicator.app.LayoutBackend")
-    @patch("razer_layout_indicator.app.RazerController")
+    @patch("razer_layout_indicator.razer.RazerController")
     @patch("razer_layout_indicator.app.load_config")
     def test_reload_commits_on_success(
         self,
@@ -75,7 +75,7 @@ class AppReloadTests(unittest.TestCase):
         self.assertEqual(app._last_config_mtime_ns, 2)
 
     @patch("razer_layout_indicator.app.LayoutBackend")
-    @patch("razer_layout_indicator.app.RazerController")
+    @patch("razer_layout_indicator.razer.RazerController")
     def test_consume_layout_events_applies_without_poll_wait(
         self,
         _razer_cls_mock,
@@ -93,7 +93,7 @@ class AppReloadTests(unittest.TestCase):
         app._activate_layout.assert_called_once_with("ru", now_s)
 
     @patch("razer_layout_indicator.app.LayoutBackend")
-    @patch("razer_layout_indicator.app.RazerController")
+    @patch("razer_layout_indicator.razer.RazerController")
     def test_layout_poll_interval_uses_fallback_when_watcher_active(
         self,
         _razer_cls_mock,
@@ -117,7 +117,7 @@ class AppReloadTests(unittest.TestCase):
         self.assertFalse(app._layout_event_watcher_active)
 
     @patch("razer_layout_indicator.app.LayoutBackend")
-    @patch("razer_layout_indicator.app.RazerController")
+    @patch("razer_layout_indicator.razer.RazerController")
     def test_device_added_refreshes_handles_and_reapplies_static_scene(
         self,
         razer_cls_mock,
@@ -160,7 +160,7 @@ class AppReloadTests(unittest.TestCase):
             )
 
     @patch("razer_layout_indicator.app.LayoutBackend")
-    @patch("razer_layout_indicator.app.RazerController")
+    @patch("razer_layout_indicator.razer.RazerController")
     def test_restarts_stalled_openrazer_after_grace_period(
         self,
         razer_cls_mock,
@@ -188,7 +188,7 @@ class AppReloadTests(unittest.TestCase):
         app._restart_openrazer_daemon.assert_called_once_with()
 
     @patch("razer_layout_indicator.app.LayoutBackend")
-    @patch("razer_layout_indicator.app.RazerController")
+    @patch("razer_layout_indicator.razer.RazerController")
     def test_refreshes_devices_when_openrazer_list_recovers(
         self,
         razer_cls_mock,
@@ -210,7 +210,7 @@ class AppReloadTests(unittest.TestCase):
         self.assertFalse(app._openrazer_recovery_pending)
 
     @patch("razer_layout_indicator.app.LayoutBackend")
-    @patch("razer_layout_indicator.app.RazerController")
+    @patch("razer_layout_indicator.razer.RazerController")
     @patch("razer_layout_indicator.app.load_config")
     def test_reload_restarts_layout_watcher_when_backend_changes(
         self,

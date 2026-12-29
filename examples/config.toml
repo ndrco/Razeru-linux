@@ -7,6 +7,24 @@ poll_interval = 0.35
 backend = "auto"
 device_name_regex = "(?i)Huntsman"
 
+[devices]
+# Includes mouse sync, evdev overlays and daemon recovery.
+openrazer = true
+# Stock K1 V6 USB firmware, VIA protocol 12. Keeps on-board brightness.
+keychron_usb = false
+# Leave false with grp_led:scroll. Direct mode needs write access to
+# the Keychron Scroll Lock LED and the matching QMK firmware.
+keychron_direct = false
+keychron_layout = "ru"
+# Razeru v2 firmware only. Upload on Apply over USB, then run on-board.
+keychron_profile = false
+keychron_primary = "us"
+keychron_alternate = "ru"
+# Optional Razeru v2 Bluetooth timers. Enable both to write them on Apply.
+# Leaving these unset preserves the timers on the keyboard.
+# keychron_bt_backlight_s = 60
+# keychron_bt_sleep_s = 600
+
 [engine]
 tick_ms = 33
 reload_on_change = true
