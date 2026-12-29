@@ -6,7 +6,7 @@ The optional K1 firmware runs lighting effects on the keyboard over USB and
 Bluetooth, including after waking from sleep.
 
 [Download v0.5.0](https://github.com/ndrco/Razeru-linux/releases/tag/v0.5.0) ·
-[Changelog](CHANGELOG.md) · [Инструкция для Keychron на русском](firmware/keychron-k1-v6/README.md)
+[Changelog](CHANGELOG.md) · [Keychron K1 V6 firmware guide](firmware/keychron-k1-v6/README.md)
 
 ## Installation
 
@@ -66,7 +66,7 @@ current user read/write access to the matching VIA node until unplugged.
 VIA access also allows other programs running as that user to change the
 keymap. The daemon itself runs without administrator privileges.
 
-For Bluetooth, see the [Russian build, test and rollback guide](firmware/keychron-k1-v6/README.md).
+[Bluetooth setup](firmware/keychron-k1-v6/README.md#onboard-lighting) requires Razeru firmware.
 The stock Bluetooth interface exposes keyboard LEDs. The custom keymap
 is needed to turn that bit into RGB changes. With XKB `grp_led:scroll`,
 the first layout clears Scroll Lock and all other layouts set it on **all**
